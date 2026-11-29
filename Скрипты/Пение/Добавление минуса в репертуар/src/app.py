@@ -215,7 +215,8 @@ class LanguageSelector(QWidget):
 
     def values(self) -> list[str]:
         selected = [value for value, _ in self.choices if self._checks[value].isChecked()]
-        return selected + self._unknown
+        # Keep the existing required-language placeholder until a language is chosen.
+        return selected + self._unknown if selected or self._unknown else ["Я-#"]
 
     def primary(self) -> str:
         return self._primary if self._primary in self.values() else ""
@@ -1383,7 +1384,16 @@ class MainWindow(QMainWindow):
                 spec = dict(storage)
                 value = read_field(tags, spec)
                 values = value if isinstance(value, list) else ([value] if value else [])
-                self._set_control_values(field, control, values)
+                if field["id"] == "rating" and value and str(value) not in {
+                    str(v) for v, _ in field.get("options", [])
+                }:
+                    # Preserve an older rating below 3 without displaying a
+                    # disallowed option or marking the whole form invalid.
+                    self._legacy_rating = str(value)
+                    with QSignalBlocker(self.rating_control):
+                        self.rating_control.setCurrentIndex(0)
+                else:
+                    self._set_control_values(field, control, values)
 
         # Older MP3 files have no primary-language tag; infer from the Title
         # symbol order without rewriting their Title on load.
@@ -1404,16 +1414,6 @@ class MainWindow(QMainWindow):
             else:
                 saved_primary = next((v for v in lang_values if v != "Я-#"), "")
         self.language_control.set_primary(saved_primary)
-
-        # Existing legacy ratings below 3 are retained unless the user explicitly
-        # chooses a new rating. No values under 3 are offered in the selector.
-        stored_rating = read_field(tags, {"kind": "rating", "frame": "POPM"})
-        available_ratings = {str(value) for value, _ in self.field_defs["rating"]["options"]}
-        if stored_rating and stored_rating not in available_ratings:
-            self._legacy_rating = stored_rating
-            with QSignalBlocker(self.rating_control):
-                self.rating_control.setCurrentIndex(0)
-            self.invalid_fields.pop("rating", None)
 
         self.tit1_unknown = [
             v for v in tit1_values
@@ -2006,6 +2006,25 @@ class MainWindow(QMainWindow):
     def _language_changed(self):
         if not self.title_manual:
             self.display_title.setText(self.generated_title())
+        else:
+            # The user may have manually customized Title. Change only its
+            # leading language markers, preserving the rest of the title.
+            symbols = self.config.get("title", {}).get("symbols", {})
+            white = symbols.get("russian", "⚪️")
+            red = symbols.get("foreign", "🔴")
+            trim_cfg = self.config.get("title", {}).get("flags", {}).get("trim", {})
+            trim = clean(trim_cfg.get("symbol")) or "✂️"
+            pattern = (
+                r"^(\\s*(?:" + re.escape(trim) + r"\\s*)?)"
+                r"(?:(?:" + re.escape(white) + "|" + re.escape(red) + r")+\\s*)?"
+            )
+            original = self.display_title.text()
+            match = re.match(pattern, original)
+            if match:
+                marker = self._title_symbol()
+                changed = match.group(1) + (marker + " " if marker else "") + original[match.end():]
+                if changed != original:
+                    self.display_title.setText(changed)
         self._refresh_title_indicators()
 
     def generated_filename(self) -> str:
