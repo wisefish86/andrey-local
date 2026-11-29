@@ -175,7 +175,7 @@ class MultiSelectButton(QToolButton):
 
 
 class LanguageSelector(QWidget):
-    """One source for TIT1 languages and the primary language used by Title."""
+    """Choose all song languages and one visibly designated primary language."""
 
     changed = Signal()
     choices = (("Я-рус", "Русский"), ("Я-англ", "Английский"),
@@ -186,36 +186,43 @@ class LanguageSelector(QWidget):
         self._updating = False
         self._primary = ""
         self._checks = {}
-        self._radios = {}
         self._unknown = []
         self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
-        row = QHBoxLayout(self)
-        row.setContentsMargins(0, 0, 0, 0)
-        row.setSpacing(12)
-        self._group = QButtonGroup(self)
-        self._group.setExclusive(True)
+
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(5)
+        check_row = QHBoxLayout()
+        check_row.setContentsMargins(0, 0, 0, 0)
+        check_row.setSpacing(15)
         for value, label in self.choices:
-            pair = QHBoxLayout()
-            pair.setContentsMargins(0, 0, 0, 0)
-            pair.setSpacing(5)
             check = CheckmarkBox(label)
-            radio = QRadioButton()
-            radio.setToolTip(f"Основной язык: {label}")
-            radio.setAccessibleName(f"{label} — основной язык")
-            radio.setEnabled(False)
-            self._group.addButton(radio)
+            check.setToolTip(f"Песня содержит язык: {label}")
             self._checks[value] = check
-            self._radios[value] = radio
             check.toggled.connect(lambda checked, v=value: self._toggle(v, checked))
-            radio.toggled.connect(lambda checked, v=value: self._set_primary(v) if checked else None)
-            pair.addWidget(check)
-            pair.addWidget(radio)
-            row.addLayout(pair)
-        row.addStretch(1)
+            check_row.addWidget(check)
+        check_row.addStretch(1)
+        layout.addLayout(check_row)
+
+        primary_row = QHBoxLayout()
+        primary_row.setContentsMargins(0, 0, 0, 0)
+        primary_row.setSpacing(9)
+        primary_label = QLabel("Основной язык для Title:")
+        self.primary_combo = QComboBox()
+        self.primary_combo.setAccessibleName("Основной язык для Title")
+        self.primary_combo.setToolTip(
+            "Выбери главный язык из отмеченных выше. В Title будет только один значок."
+        )
+        self.primary_combo.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+        self.primary_combo.setMinimumWidth(180)
+        self.primary_combo.currentIndexChanged.connect(self._primary_changed)
+        primary_row.addWidget(primary_label)
+        primary_row.addWidget(self.primary_combo, 1)
+        layout.addLayout(primary_row)
+        self._refresh_primary_choices()
 
     def values(self) -> list[str]:
         selected = [value for value, _ in self.choices if self._checks[value].isChecked()]
-        # Keep the existing required-language placeholder until a language is chosen.
         return selected + self._unknown if selected or self._unknown else ["Я-#"]
 
     def primary(self) -> str:
@@ -229,9 +236,9 @@ class LanguageSelector(QWidget):
             for value, check in self._checks.items():
                 with QSignalBlocker(check):
                     check.setChecked(value in selected)
-                self._radios[value].setEnabled(value in selected)
-            self._select_primary(self._primary if self._primary in selected else
-                                 next((v for v, _ in self.choices if v in selected), ""))
+            if self._primary not in selected:
+                self._primary = next((v for v, _ in self.choices if v in selected), "")
+            self._refresh_primary_choices()
         finally:
             self._updating = False
         self.changed.emit()
@@ -240,32 +247,48 @@ class LanguageSelector(QWidget):
         self._unknown = []
 
     def set_primary(self, value: str):
-        self._select_primary(value if value in self.values() else "")
+        new_primary = value if value in self._checks and self._checks[value].isChecked() else ""
+        if self._primary != new_primary:
+            self._primary = new_primary
+            self._refresh_primary_choices()
+            if not self._updating:
+                self.changed.emit()
 
-    def _select_primary(self, value: str):
-        self._primary = value
-        # Temporarily disable exclusivity to allow an empty primary selection.
-        self._group.setExclusive(False)
-        for key, radio in self._radios.items():
-            with QSignalBlocker(radio):
-                radio.setChecked(key == value)
-        self._group.setExclusive(True)
-        if not self._updating:
+    def _refresh_primary_choices(self):
+        with QSignalBlocker(self.primary_combo):
+            self.primary_combo.clear()
+            selected = [(value, label) for value, label in self.choices
+                        if self._checks[value].isChecked()]
+            if not selected:
+                self.primary_combo.addItem("— Сначала выбери язык", "")
+                self.primary_combo.setEnabled(False)
+                self._primary = ""
+                return
+            self.primary_combo.setEnabled(True)
+            for value, label in selected:
+                icon = "⚪️" if value == "Я-рус" else "🔴"
+                self.primary_combo.addItem(f"{icon} {label}", value)
+            index = self.primary_combo.findData(self._primary)
+            if index < 0:
+                index = 0
+                self._primary = self.primary_combo.itemData(index)
+            self.primary_combo.setCurrentIndex(index)
+
+    def _primary_changed(self, _index: int):
+        if self._updating:
+            return
+        selected = clean(self.primary_combo.currentData())
+        if selected and selected != self._primary:
+            self._primary = selected
             self.changed.emit()
-
-    def _set_primary(self, value: str):
-        if not self._updating and value in self.values():
-            self._select_primary(value)
 
     def _toggle(self, value: str, checked: bool):
         if self._updating:
             return
-        self._radios[value].setEnabled(checked)
-        selected = [v for v, _ in self.choices if self._checks[v].isChecked()]
-        if self._primary not in selected:
-            self._select_primary(selected[0] if selected else "")
-        else:
-            self.changed.emit()
+        if not checked and self._primary == value:
+            self._primary = ""
+        self._refresh_primary_choices()
+        self.changed.emit()
 
 
 def wrap_path_label(label: QLabel) -> QLabel:
@@ -711,7 +734,7 @@ class MainWindow(QMainWindow):
         self.controls["language"] = self.language_control
         self.language_label = QLabel("Языки *")
         self.field_labels["language"] = self.language_label
-        self.language_control.setToolTip("Отметь языки галочками; круглой кнопкой справа от языка укажи основной для Title.")
+        self.language_control.setToolTip("Отметь языки галочками; ниже выбери основной в отдельном списке. В Title отображается один его значок.")
 
         self.version_info = QLineEdit()
         self.version_info.setPlaceholderText("Свободный текст или быстрые чипы ниже")
