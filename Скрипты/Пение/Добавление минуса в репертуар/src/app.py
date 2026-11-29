@@ -1497,7 +1497,12 @@ class MainWindow(QMainWindow):
 
         self.filename_manual = True
         self.folder_manual = True
-        self.filename.setText(path.stem)
+        # Repair the visible name for already structured files lacking ֎.
+        # Keep arbitrary incoming filenames until the user picks the template.
+        if inferred.get("artist_title_recognized") and "_____" in path.stem and "֎" not in path.stem:
+            self.filename.setText(self.generated_filename()[:-4])
+        else:
+            self.filename.setText(path.stem)
         self.folder_name.setText(path.parent.name)
         self._refresh_title_indicators()
 
@@ -1988,8 +1993,10 @@ class MainWindow(QMainWindow):
         return f" [{tone}]" if tone else ""
 
     def _info_suffix(self) -> str:
+        # The marker separates the artist and notes, even when notes are empty.
+        # With notes: " ֎ мз"; without notes: " ֎".
         info = self.version_info.text().strip()
-        return f" ֎ {info}" if info else ""
+        return f" ֎ {info}" if info else " ֎"
 
     def _language_values(self) -> list[str]:
         field = self.field_defs.get("language")
@@ -2319,6 +2326,11 @@ class MainWindow(QMainWindow):
             stem = stem[:-4]
         if not stem:
             raise ValueError("Имя MP3 не должно быть пустым.")
+        # Guarantee the separator also for manually edited filenames.
+        # Never insert a second marker when one already exists.
+        if "֎" not in stem:
+            stem = stem.rstrip() + " ֎"
+            self.filename.setText(stem)
         filename = stem + ".mp3"
         if INVALID_WIN_CHARS.search(filename[:-4]) or filename[:-4].endswith((" ", ".")):
             raise ValueError("В имени MP3 есть запрещённые для Windows символы или недопустимое окончание.")
