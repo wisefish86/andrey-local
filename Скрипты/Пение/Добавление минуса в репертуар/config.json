@@ -1,5 +1,5 @@
 {
-  "version": 36,
+  "version": 37,
   "paths": {
     "staging_root": "D:\\YandexDisk\\Проекты\\Пение\\Минусы\\1. Основной репертуар\\- - Добавляю в репертуар",
     "library_root": "D:\\YandexDisk\\Проекты\\Пение\\Минусы\\1. Основной репертуар"
@@ -153,26 +153,6 @@
         [
           "",
           "— Без оценки"
-        ],
-        [
-          "13",
-          "½ ★ — 0,5"
-        ],
-        [
-          "1",
-          "★ — 1,0"
-        ],
-        [
-          "54",
-          "★½ — 1,5"
-        ],
-        [
-          "64",
-          "★★ — 2,0"
-        ],
-        [
-          "118",
-          "★★½ — 2,5"
         ],
         [
           "128",
@@ -560,7 +540,7 @@
     {
       "id": "language",
       "label": "Язык",
-      "section": "performance",
+      "section": "song_file",
       "control": "multi_select",
       "storage": {
         "kind": "tit1_group",
@@ -1007,7 +987,8 @@
     "keep_txxx_descriptions": [
       "OCCASION",
       "replaygain_track_gain",
-      "replaygain_track_peak"
+      "replaygain_track_peak",
+      "PRIMARY_LANGUAGE"
     ],
     "preserve_sylt": true
   },
