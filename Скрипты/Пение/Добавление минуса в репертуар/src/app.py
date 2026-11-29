@@ -2015,8 +2015,8 @@ class MainWindow(QMainWindow):
             trim_cfg = self.config.get("title", {}).get("flags", {}).get("trim", {})
             trim = clean(trim_cfg.get("symbol")) or "✂️"
             pattern = (
-                r"^(\\s*(?:" + re.escape(trim) + r"\\s*)?)"
-                r"(?:(?:" + re.escape(white) + "|" + re.escape(red) + r")+\\s*)?"
+                r"^(\s*(?:" + re.escape(trim) + r"\s*)?)"
+                r"(?:(?:" + re.escape(white) + "|" + re.escape(red) + r")+\s*)?"
             )
             original = self.display_title.text()
             match = re.match(pattern, original)
