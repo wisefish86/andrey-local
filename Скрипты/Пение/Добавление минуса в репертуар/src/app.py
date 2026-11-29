@@ -184,6 +184,10 @@ class DropFrame(QFrame):
         layout.setSpacing(3)
         self.label = QLabel("Перетащи сюда MP3-минусовку")
         self.label.setMinimumHeight(24)
+        # A long MP3 name must not force the whole window wider.
+        self.label.setWordWrap(True)
+        self.label.setMinimumWidth(0)
+        self.label.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
         self.label.setAlignment(Qt.AlignCenter)
         self.label.setObjectName("dropTitle")
         hint = QLabel("или нажми «Выбрать MP3»")
@@ -529,6 +533,11 @@ class MainWindow(QMainWindow):
 
         self.path_label = QLabel("Файл не выбран")
         self.path_label.setObjectName("muted")
+        self.path_label.setWordWrap(True)
+        self.path_label.setMinimumWidth(0)
+        # Ignore the long Windows path when calculating the minimum window width.
+        # QLabel wraps the address to additional lines instead of resizing the GUI.
+        self.path_label.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
         self.path_label.setTextInteractionFlags(Qt.TextSelectableByMouse)
         outer.addWidget(self.path_label)
 
