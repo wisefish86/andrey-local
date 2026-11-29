@@ -189,36 +189,30 @@ class LanguageSelector(QWidget):
         self._unknown = []
         self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
 
-        layout = QVBoxLayout(self)
+        # All controls stay on one line: language checkboxes and primary picker.
+        layout = QHBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
-        layout.setSpacing(5)
-        check_row = QHBoxLayout()
-        check_row.setContentsMargins(0, 0, 0, 0)
-        check_row.setSpacing(15)
+        layout.setSpacing(10)
         for value, label in self.choices:
             check = CheckmarkBox(label)
             check.setToolTip(f"Песня содержит язык: {label}")
             self._checks[value] = check
             check.toggled.connect(lambda checked, v=value: self._toggle(v, checked))
-            check_row.addWidget(check)
-        check_row.addStretch(1)
-        layout.addLayout(check_row)
-
-        primary_row = QHBoxLayout()
-        primary_row.setContentsMargins(0, 0, 0, 0)
-        primary_row.setSpacing(9)
-        primary_label = QLabel("Основной язык для Title:")
+            layout.addWidget(check)
+        layout.addStretch(1)
+        primary_label = QLabel("Основной:")
+        primary_label.setToolTip("Основной язык для Title — его эмодзи отображается перед названием песни.")
         self.primary_combo = QComboBox()
         self.primary_combo.setAccessibleName("Основной язык для Title")
         self.primary_combo.setToolTip(
             "Выбери главный язык из отмеченных выше. В Title будет только один значок."
         )
         self.primary_combo.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
-        self.primary_combo.setMinimumWidth(180)
+        self.primary_combo.setMinimumWidth(145)
+        self.primary_combo.setMaximumWidth(230)
         self.primary_combo.currentIndexChanged.connect(self._primary_changed)
-        primary_row.addWidget(primary_label)
-        primary_row.addWidget(self.primary_combo, 1)
-        layout.addLayout(primary_row)
+        layout.addWidget(primary_label)
+        layout.addWidget(self.primary_combo)
         self._refresh_primary_choices()
 
     def values(self) -> list[str]:
@@ -734,7 +728,7 @@ class MainWindow(QMainWindow):
         self.controls["language"] = self.language_control
         self.language_label = QLabel("Языки *")
         self.field_labels["language"] = self.language_label
-        self.language_control.setToolTip("Отметь языки галочками; ниже выбери основной в отдельном списке. В Title отображается один его значок.")
+        self.language_control.setToolTip("Отметь все языки галочками и выбери основной справа. В Title отображается один его значок.")
 
         self.version_info = QLineEdit()
         self.version_info.setPlaceholderText("Свободный текст или быстрые чипы ниже")
@@ -1276,6 +1270,11 @@ class MainWindow(QMainWindow):
         language_control = self.controls.get("language")
         if isinstance(language_control, (MultiSelectButton, LanguageSelector)):
             language_control.changed.connect(self._language_changed)
+            # LanguageSelector is built outside the generic field loop; it
+            # still needs live validation to clear the yellow attention label.
+            language_control.changed.connect(
+                lambda: self._revalidate_control(self.field_defs["language"], language_control)
+            )
         elif isinstance(language_control, QComboBox):
             language_control.currentIndexChanged.connect(
                 lambda _index: self._language_changed()
