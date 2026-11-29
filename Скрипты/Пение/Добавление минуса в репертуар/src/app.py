@@ -23,6 +23,8 @@ from PySide6.QtNetwork import QNetworkAccessManager, QNetworkReply, QNetworkRequ
 from PySide6.QtWidgets import (
     QApplication,
     QCheckBox,
+    QButtonGroup,
+    QRadioButton,
     QComboBox,
     QDialog,
     QFileDialog,
@@ -170,6 +172,99 @@ class MultiSelectButton(QToolButton):
 
     def values(self) -> list[str]:
         return [value for value, action in self._actions.items() if action.isChecked()]
+
+
+class LanguageSelector(QWidget):
+    """One source for TIT1 languages and the primary language used by Title."""
+
+    changed = Signal()
+    choices = (("Я-рус", "Русский"), ("Я-англ", "Английский"),
+               ("Я-ин", "Иностранный"))
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self._updating = False
+        self._primary = ""
+        self._checks = {}
+        self._radios = {}
+        self._unknown = []
+        self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+        row = QHBoxLayout(self)
+        row.setContentsMargins(0, 0, 0, 0)
+        row.setSpacing(12)
+        self._group = QButtonGroup(self)
+        self._group.setExclusive(True)
+        for value, label in self.choices:
+            pair = QHBoxLayout()
+            pair.setContentsMargins(0, 0, 0, 0)
+            pair.setSpacing(5)
+            check = CheckmarkBox(label)
+            radio = QRadioButton()
+            radio.setToolTip(f"Основной язык: {label}")
+            radio.setAccessibleName(f"{label} — основной язык")
+            radio.setEnabled(False)
+            self._group.addButton(radio)
+            self._checks[value] = check
+            self._radios[value] = radio
+            check.toggled.connect(lambda checked, v=value: self._toggle(v, checked))
+            radio.toggled.connect(lambda checked, v=value: self._set_primary(v) if checked else None)
+            pair.addWidget(check)
+            pair.addWidget(radio)
+            row.addLayout(pair)
+        row.addStretch(1)
+
+    def values(self) -> list[str]:
+        selected = [value for value, _ in self.choices if self._checks[value].isChecked()]
+        return selected + self._unknown
+
+    def primary(self) -> str:
+        return self._primary if self._primary in self.values() else ""
+
+    def set_values(self, values: list[str]):
+        self._updating = True
+        try:
+            selected = set(values)
+            self._unknown = [v for v in values if v not in self._checks and v != "Я-#"]
+            for value, check in self._checks.items():
+                with QSignalBlocker(check):
+                    check.setChecked(value in selected)
+                self._radios[value].setEnabled(value in selected)
+            self._select_primary(self._primary if self._primary in selected else
+                                 next((v for v, _ in self.choices if v in selected), ""))
+        finally:
+            self._updating = False
+        self.changed.emit()
+
+    def clear_dynamic_options(self):
+        self._unknown = []
+
+    def set_primary(self, value: str):
+        self._select_primary(value if value in self.values() else "")
+
+    def _select_primary(self, value: str):
+        self._primary = value
+        # Temporarily disable exclusivity to allow an empty primary selection.
+        self._group.setExclusive(False)
+        for key, radio in self._radios.items():
+            with QSignalBlocker(radio):
+                radio.setChecked(key == value)
+        self._group.setExclusive(True)
+        if not self._updating:
+            self.changed.emit()
+
+    def _set_primary(self, value: str):
+        if not self._updating and value in self.values():
+            self._select_primary(value)
+
+    def _toggle(self, value: str, checked: bool):
+        if self._updating:
+            return
+        self._radios[value].setEnabled(checked)
+        selected = [v for v, _ in self.choices if self._checks[v].isChecked()]
+        if self._primary not in selected:
+            self._select_primary(selected[0] if selected else "")
+        else:
+            self.changed.emit()
 
 
 class DropFrame(QFrame):
@@ -474,6 +569,8 @@ class MainWindow(QMainWindow):
         self.folder_manual = False
         self.title_manual = False
         self._last_version_value = ""
+        self._legacy_rating = ""
+        self._rating_changed = False
         self.controls: dict[str, QWidget] = {}
         self.field_labels: dict[str, QLabel] = {}
         self.sections: dict[str, CollapsibleSection] = {}
@@ -591,6 +688,13 @@ class MainWindow(QMainWindow):
         self.controls["rating"] = self.rating_control
         self.field_labels["rating"] = self.rating_label
 
+        self.language_control = LanguageSelector()
+        language_field = self.field_defs["language"]
+        self.controls["language"] = self.language_control
+        self.language_label = QLabel("Языки")
+        self.field_labels["language"] = self.language_label
+        self.language_control.setToolTip("Отметь языки галочками; круглой кнопкой справа от языка укажи основной для Title.")
+
         self.version_info = QLineEdit()
         self.version_info.setPlaceholderText("Свободный текст или быстрые чипы ниже")
         self.filename = QLineEdit()
@@ -658,29 +762,31 @@ class MainWindow(QMainWindow):
         chips.addStretch(1)
         grid.addLayout(chips, 5, 1, 1, 5)
 
-        grid.addWidget(self.rating_label, 6, 0)
-        grid.addWidget(self.rating_control, 6, 1, 1, 2)
+        grid.addWidget(self.language_label, 6, 0)
+        grid.addWidget(self.language_control, 6, 1, 1, 5)
+        grid.addWidget(self.rating_label, 7, 0)
+        grid.addWidget(self.rating_control, 7, 1, 1, 2)
 
-        grid.addWidget(QLabel("Файл минуса"), 7, 0)
-        grid.addWidget(self.filename, 7, 1, 1, 4)
+        grid.addWidget(QLabel("Файл минуса"), 8, 0)
+        grid.addWidget(self.filename, 8, 1, 1, 4)
         self.reset_filename_btn = QPushButton("По шаблону")
         self.reset_filename_btn.clicked.connect(self.reset_filename_template)
-        grid.addWidget(self.reset_filename_btn, 7, 5)
+        grid.addWidget(self.reset_filename_btn, 8, 5)
 
-        grid.addWidget(QLabel("Папка песни"), 8, 0)
-        grid.addWidget(self.folder_name, 8, 1, 1, 4)
+        grid.addWidget(QLabel("Папка песни"), 9, 0)
+        grid.addWidget(self.folder_name, 9, 1, 1, 4)
         self.reset_folder_btn = QPushButton("По шаблону")
         self.reset_folder_btn.clicked.connect(self.reset_folder_template)
-        grid.addWidget(self.reset_folder_btn, 8, 5)
+        grid.addWidget(self.reset_folder_btn, 9, 5)
 
         self.rename_folder = CheckmarkBox("Переименовать папку песни по шаблону")
         self.move_folder = CheckmarkBox("Перенести папку песни в основной репертуар")
-        grid.addWidget(self.rename_folder, 9, 1, 1, 2)
-        grid.addWidget(self.move_folder, 9, 3, 1, 3)
+        grid.addWidget(self.rename_folder, 10, 1, 1, 2)
+        grid.addWidget(self.move_folder, 10, 3, 1, 3)
 
         self.target_label = QLabel("")
         self.target_label.setObjectName("muted")
-        grid.addWidget(self.target_label, 10, 1, 1, 5)
+        grid.addWidget(self.target_label, 11, 1, 1, 5)
 
         song_section.add_widget(song_widget)
         body_layout.addWidget(song_section)
@@ -713,7 +819,7 @@ class MainWindow(QMainWindow):
         search_form.addRow("Год", year_row)
 
         for field in self.config["fields"]:
-            if field["id"] == "rating":
+            if field["id"] in {"rating", "language"}:
                 continue
             control = self._make_field_control(field)
             field_label = QLabel(field["label"])
@@ -1124,6 +1230,7 @@ class MainWindow(QMainWindow):
                 lambda _index: self._language_changed()
             )
 
+        self.rating_control.currentIndexChanged.connect(self._rating_mark_changed)
         self._reset_controls_to_defaults()
         self._set_version("")
         self._set_tone(self.config["filename"].get("tone_default", ""))
@@ -1209,6 +1316,8 @@ class MainWindow(QMainWindow):
             return
 
         self.current_path = path
+        self._rating_changed = False
+        self._legacy_rating = ""
         self.path_label.setText(str(path))
         self.drop.label.setText(path.name)
         self.title_manual = False
@@ -1275,6 +1384,36 @@ class MainWindow(QMainWindow):
                 value = read_field(tags, spec)
                 values = value if isinstance(value, list) else ([value] if value else [])
                 self._set_control_values(field, control, values)
+
+        # Older MP3 files have no primary-language tag; infer from the Title
+        # symbol order without rewriting their Title on load.
+        lang_values = self._language_values()
+        primary_spec = {"kind": "txxx", "frame": "TXXX:PRIMARY_LANGUAGE"}
+        saved_primary = read_field(tags, primary_spec)
+        if saved_primary not in lang_values:
+            symbols = self.config.get("title", {}).get("symbols", {})
+            white = symbols.get("russian", "⚪️")
+            red = symbols.get("foreign", "🔴")
+            title_prefix = existing_title.lstrip()
+            white_pos = title_prefix.find(white)
+            red_pos = title_prefix.find(red)
+            if white_pos >= 0 and (red_pos < 0 or white_pos < red_pos) and "Я-рус" in lang_values:
+                saved_primary = "Я-рус"
+            elif red_pos >= 0:
+                saved_primary = next((v for v in ("Я-англ", "Я-ин") if v in lang_values), "")
+            else:
+                saved_primary = next((v for v in lang_values if v != "Я-#"), "")
+        self.language_control.set_primary(saved_primary)
+
+        # Existing legacy ratings below 3 are retained unless the user explicitly
+        # chooses a new rating. No values under 3 are offered in the selector.
+        stored_rating = read_field(tags, {"kind": "rating", "frame": "POPM"})
+        available_ratings = {str(value) for value, _ in self.field_defs["rating"]["options"]}
+        if stored_rating and stored_rating not in available_ratings:
+            self._legacy_rating = stored_rating
+            with QSignalBlocker(self.rating_control):
+                self.rating_control.setCurrentIndex(0)
+            self.invalid_fields.pop("rating", None)
 
         self.tit1_unknown = [
             v for v in tit1_values
@@ -1768,7 +1907,7 @@ class MainWindow(QMainWindow):
         white = symbols.get("russian", "⚪️")
         red = symbols.get("foreign", "🔴")
         if has_ru and has_foreign:
-            return white + red
+            return red + white if self.language_control.primary() in {"Я-англ", "Я-ин"} else white + red
         if has_ru:
             return white
         if has_foreign:
@@ -1859,6 +1998,10 @@ class MainWindow(QMainWindow):
     def reset_clean_title_template(self):
         self.clean_title.setText(self.generated_clean_title())
         self._auto_names_changed()
+
+    def _rating_mark_changed(self, _index):
+        if self.current_path:
+            self._rating_changed = True
 
     def _language_changed(self):
         if not self.title_manual:
@@ -2124,9 +2267,18 @@ class MainWindow(QMainWindow):
         if tit1_current != tit1_desired:
             plan.append(("Групповые теги", tit1_spec, tit1_current, tit1_desired))
 
+        # Persist the primary language independently of the multi-value TIT1 tag.
+        primary_spec = {"kind": "txxx", "frame": "TXXX:PRIMARY_LANGUAGE"}
+        primary_value = self.language_control.primary()
+        previous_primary = read_field(tags, primary_spec)
+        if previous_primary != primary_value:
+            plan.append(("Основной язык", primary_spec, previous_primary, primary_value))
+
         for field in self.config["fields"]:
             storage = field["storage"]
             if storage["kind"] == "tit1_group":
+                continue
+            if field["id"] == "rating" and self._legacy_rating and not self._rating_changed:
                 continue
             desired_values = self._get_control_values(field, self.controls[field["id"]])
             desired = desired_values if storage.get("multi") else (desired_values[0] if desired_values else "")
@@ -3217,6 +3369,9 @@ class MainWindow(QMainWindow):
         dialog.exec()
 
     def _reset_controls_to_defaults(self):
+        self._legacy_rating = ""
+        self._rating_changed = False
+        self.language_control.set_primary("")
         for field in self.config["fields"]:
             self._set_control_values(field, self.controls[field["id"]], [])
 
