@@ -1,5 +1,5 @@
 {
-  "version": 34,
+  "version": 35,
   "paths": {
     "staging_root": "D:\\YandexDisk\\Проекты\\Пение\\Минусы\\1. Основной репертуар\\- - Добавляю в репертуар",
     "library_root": "D:\\YandexDisk\\Проекты\\Пение\\Минусы\\1. Основной репертуар"
@@ -139,6 +139,64 @@
     "move_to_library_default": true
   },
   "fields": [
+    {
+      "id": "rating",
+      "label": "Рейтинг зала",
+      "section": "song_file",
+      "control": "single_select",
+      "storage": {
+        "kind": "rating",
+        "frame": "POPM"
+      },
+      "default": "",
+      "options": [
+        [
+          "",
+          "— Без оценки"
+        ],
+        [
+          "13",
+          "½ ★ — 0,5"
+        ],
+        [
+          "1",
+          "★ — 1,0"
+        ],
+        [
+          "54",
+          "★½ — 1,5"
+        ],
+        [
+          "64",
+          "★★ — 2,0"
+        ],
+        [
+          "118",
+          "★★½ — 2,5"
+        ],
+        [
+          "128",
+          "★★★ — 3,0"
+        ],
+        [
+          "186",
+          "★★★½ — 3,5"
+        ],
+        [
+          "196",
+          "★★★★ — 4,0"
+        ],
+        [
+          "242",
+          "★★★★½ — 4,5"
+        ],
+        [
+          "255",
+          "★★★★★ — 5,0"
+        ]
+      ],
+      "attention_required": false
+    },
     {
       "id": "block_role",
       "label": "Роль в блоке",
@@ -943,7 +1001,8 @@
       "TIT1",
       "WOAS",
       "TBPM",
-      "USLT"
+      "USLT",
+      "POPM"
     ],
     "keep_txxx_descriptions": [
       "OCCASION",
