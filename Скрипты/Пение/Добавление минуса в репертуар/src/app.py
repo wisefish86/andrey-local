@@ -613,6 +613,7 @@ class MainWindow(QMainWindow):
         self.tit1_unknown: list[str] = []
         self.unmapped_structured_tags: list[str] = []
         self.invalid_fields: dict[str, list[str]] = {}
+        self.discarded_schema_values: dict[str, list[str]] = {}
         self.plus_path: Path | None = None
         self._plus_upload_in_progress = False
         self.network_manager = QNetworkAccessManager(self)
@@ -1368,6 +1369,7 @@ class MainWindow(QMainWindow):
         self.current_path = path
         self._rating_changed = False
         self._legacy_rating = ""
+        self.discarded_schema_values.clear()
         self.path_label.setText(str(path))
         self.drop.label.setText(path.name)
         self.title_manual = False
@@ -1610,24 +1612,30 @@ class MainWindow(QMainWindow):
             return
         self._clear_dynamic_values(field, control)
         source_values = self._canonicalize_values(field, values)
-        values_to_show = source_values or self._default_values(field)
         allowed = set(self._allowed_values(field))
-        invalid = [value for value in source_values if value not in allowed]
+        # Never inject unrecognized MP3 data into a controlled vocabulary.
+        # The obsolete values are only removed from the MP3 after explicit
+        # save, and listed in the pre-save review so the change is visible.
+        valid = [value for value in source_values if value in allowed]
+        discarded = [value for value in source_values if value not in allowed]
+        if isinstance(control, QComboBox) and len(valid) > 1:
+            discarded.extend(valid[1:])
+            valid = valid[:1]
+        if discarded:
+            self.discarded_schema_values[field["id"]] = discarded
+        else:
+            self.discarded_schema_values.pop(field["id"], None)
+        values_to_show = valid or self._default_values(field)
 
         if isinstance(control, QComboBox):
-            if len(source_values) > 1:
-                invalid.append("несколько значений: " + ", ".join(source_values))
             value = values_to_show[0] if values_to_show else ""
             idx = control.findData(value)
-            if idx < 0 and value:
-                control.addItem("⚠ " + value, value)
-                idx = control.count() - 1
             with QSignalBlocker(control):
                 control.setCurrentIndex(max(idx, 0))
         else:
             control.set_values(values_to_show)
 
-        self._set_invalid_state(field, control, invalid)
+        self._set_invalid_state(field, control, [])
         self._update_attention_label(field, control)
         self._update_tags_section_status()
 
@@ -2538,6 +2546,13 @@ class MainWindow(QMainWindow):
             recommended.append("Плюс песни — нет ссылки WOAS")
         if not self.lyrics_edit.toPlainText().strip() and not self._has_synced_lyrics:
             recommended.append("Текст песни — отсутствуют USLT, LRC и SYLT")
+
+        for field_id, discarded in self.discarded_schema_values.items():
+            label = self.field_defs.get(field_id, {}).get("label", field_id)
+            recommended.append(
+                f"{label} — при сохранении будут удалены нестандартные значения: "
+                + ", ".join(discarded)
+            )
 
         if not important and not recommended:
             return True
@@ -3578,6 +3593,7 @@ class MainWindow(QMainWindow):
         self._set_tone(self.config["filename"].get("tone_default", ""))
         self._set_length(self.config["filename"].get("length_default", ""))
         self.invalid_fields.clear()
+        self.discarded_schema_values.clear()
         self.unmapped_structured_tags.clear()
         self.tit1_unknown.clear()
         self._reset_controls_to_defaults()
