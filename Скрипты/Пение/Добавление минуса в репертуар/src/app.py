@@ -347,12 +347,21 @@ class CollapsibleSection(QWidget):
     def _toggle(self, expanded: bool):
         self.header.setArrowType(Qt.DownArrow if expanded else Qt.RightArrow)
         self.body.setVisible(expanded)
-        # The first open of a section inside QScrollArea may use the cached
-        # size hint from its hidden body, compressing QPlainTextEdit to one line.
-        # Invalidate the real ancestor layout, not an unrelated section.
+        # Minimum size hints of initially hidden widgets may still be stale.
+        # Force the section's own layout to reserve the editors' full minimum
+        # height before the parent scroll area recomputes its contents.
+        self._reflow_after_toggle()
         QTimer.singleShot(0, self._reflow_after_toggle)
 
     def _reflow_after_toggle(self):
+        if self.body.isVisible():
+            self.body_layout.invalidate()
+            self.body_layout.activate()
+            minimum = self.body_layout.minimumSize().height()
+            self.body.setMinimumHeight(max(0, minimum))
+        else:
+            self.body.setMinimumHeight(0)
+        self.body.updateGeometry()
         parent = self
         while parent is not None:
             layout = parent.layout()
@@ -894,6 +903,15 @@ class MainWindow(QMainWindow):
             lyrics_layout.addWidget(self.sylt_status_label)
             lyrics_layout.addWidget(self.sylt_edit)
             lyrics_layout.addWidget(sylt_hint)
+        # Reserve the required height while the section is still collapsed.
+        # Without this the first expansion can clip both QPlainTextEdit
+        # widgets to one line until an unrelated section triggers a reflow.
+        lyrics_widget.setMinimumHeight(
+            int(lyrics_cfg.get("min_height", 280))
+            + (int(lyrics_cfg.get("synced_min_height", 220))
+               if bool(lyrics_cfg.get("show_synced", True)) else 0)
+            + (150 if bool(lyrics_cfg.get("show_synced", True)) else 100)
+        )
         lyrics_section.add_widget(lyrics_widget)
         body_layout.addWidget(lyrics_section)
 
