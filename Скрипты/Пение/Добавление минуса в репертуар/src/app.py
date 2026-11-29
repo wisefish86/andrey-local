@@ -18,7 +18,7 @@ from typing import Any
 from urllib.parse import quote, quote_plus, unquote, urlsplit
 
 from PySide6.QtCore import Qt, QSignalBlocker, Signal, QTimer, QThread
-from PySide6.QtGui import QAction, QDesktopServices
+from PySide6.QtGui import QAction, QDesktopServices, QColor, QPainter, QPen
 from PySide6.QtNetwork import QNetworkAccessManager, QNetworkReply, QNetworkRequest
 from PySide6.QtWidgets import (
     QApplication,
@@ -40,6 +40,8 @@ from PySide6.QtWidgets import (
     QPushButton,
     QPlainTextEdit,
     QScrollArea,
+    QStyle,
+    QStyleOptionButton,
     QSizePolicy,
     QTextBrowser,
     QToolButton,
@@ -437,6 +439,27 @@ class PlusUploadWorker(QThread):
             self.failed.emit(f"{type(exc).__name__}: {exc}. Исходный MP3 не затронут; копия сохранена: {stage}")
 
 
+class CheckmarkBox(QCheckBox):
+    """Draw a visible check mark inside Qt's custom-styled checkbox indicator."""
+
+    def paintEvent(self, event):
+        super().paintEvent(event)
+        if not self.isChecked():
+            return
+        option = QStyleOptionButton()
+        self.initStyleOption(option)
+        rect = self.style().subElementRect(QStyle.SE_CheckBoxIndicator, option, self)
+        if rect.isEmpty():
+            return
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.Antialiasing)
+        painter.setPen(QPen(QColor("#ffffff"), 2.4))
+        x, y, w, h = rect.x(), rect.y(), rect.width(), rect.height()
+        painter.drawLine(int(x + .22*w), int(y + .52*h), int(x + .43*w), int(y + .73*h))
+        painter.drawLine(int(x + .43*w), int(y + .73*h), int(x + .80*w), int(y + .27*h))
+        painter.end()
+
+
 class MainWindow(QMainWindow):
     def __init__(self):
         super().__init__()
@@ -608,7 +631,7 @@ class MainWindow(QMainWindow):
         grid.addWidget(self.length_version, 3, 3)
 
         trim_cfg = self.config.get("title", {}).get("flags", {}).get("trim", {})
-        self.trim_needed = QCheckBox(
+        self.trim_needed = CheckmarkBox(
             f"{clean(trim_cfg.get('symbol')) or '✂️'} {clean(trim_cfg.get('label')) or 'Укоротить'}"
         )
         self.trim_needed.setChecked(bool(trim_cfg.get("default", False)))
@@ -651,8 +674,8 @@ class MainWindow(QMainWindow):
         self.reset_folder_btn.clicked.connect(self.reset_folder_template)
         grid.addWidget(self.reset_folder_btn, 8, 5)
 
-        self.rename_folder = QCheckBox("Переименовать папку песни по шаблону")
-        self.move_folder = QCheckBox("Перенести папку песни в основной репертуар")
+        self.rename_folder = CheckmarkBox("Переименовать папку песни по шаблону")
+        self.move_folder = CheckmarkBox("Перенести папку песни в основной репертуар")
         grid.addWidget(self.rename_folder, 9, 1, 1, 2)
         grid.addWidget(self.move_folder, 9, 3, 1, 3)
 
@@ -1269,7 +1292,7 @@ class MainWindow(QMainWindow):
 
         self.filename_manual = True
         self.folder_manual = True
-        self.filename.setText(path.name)
+        self.filename.setText(path.stem)
         self.folder_name.setText(path.parent.name)
         self._refresh_title_indicators()
 
@@ -1799,7 +1822,7 @@ class MainWindow(QMainWindow):
             self.reset_title_btn, current, self.generated_title(), "Title"
         )
         self._set_template_button_state(
-            self.reset_filename_btn, self.filename.text(), self.generated_filename(),
+            self.reset_filename_btn, self.filename.text(), self.generated_filename()[:-4],
             "Файл минуса"
         )
         self._set_template_button_state(
@@ -1857,7 +1880,7 @@ class MainWindow(QMainWindow):
 
     def reset_filename_template(self):
         self.filename_manual = False
-        self.filename.setText(self.generated_filename())
+        self.filename.setText(self.generated_filename()[:-4])
         self._refresh_title_indicators()
 
     def reset_folder_template(self):
@@ -1869,7 +1892,7 @@ class MainWindow(QMainWindow):
         if not self.title_manual:
             self.display_title.setText(self.generated_title())
         if not self.filename_manual:
-            self.filename.setText(self.generated_filename())
+            self.filename.setText(self.generated_filename()[:-4])
         if not self.folder_manual:
             self.folder_name.setText(self.generated_folder_name())
         self._update_target_preview()
@@ -2038,9 +2061,13 @@ class MainWindow(QMainWindow):
         if year and (not year.isdigit() or not 1900 <= int(year) <= 2100):
             raise ValueError("Год должен быть пустым или числом 1900–2100.")
 
-        filename = self.filename.text().strip()
-        if not filename.lower().endswith(".mp3"):
-            raise ValueError("Имя файла должно заканчиваться на .mp3")
+        # Display only the stem in the editor, but always save a real .mp3 file.
+        stem = self.filename.text().strip()
+        if stem.lower().endswith(".mp3"):
+            stem = stem[:-4]
+        if not stem:
+            raise ValueError("Имя MP3 не должно быть пустым.")
+        filename = stem + ".mp3"
         if INVALID_WIN_CHARS.search(filename[:-4]) or filename[:-4].endswith((" ", ".")):
             raise ValueError("В имени MP3 есть запрещённые для Windows символы или недопустимое окончание.")
         dest_file = self.current_path.with_name(filename)
