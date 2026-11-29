@@ -1,5 +1,5 @@
 {
-  "version": 35,
+  "version": 36,
   "paths": {
     "staging_root": "D:\\YandexDisk\\Проекты\\Пение\\Минусы\\1. Основной репертуар\\- - Добавляю в репертуар",
     "library_root": "D:\\YandexDisk\\Проекты\\Пение\\Минусы\\1. Основной репертуар"
@@ -560,8 +560,8 @@
     {
       "id": "language",
       "label": "Язык",
-      "section": "song_file",
-      "control": "single_select",
+      "section": "performance",
+      "control": "multi_select",
       "storage": {
         "kind": "tit1_group",
         "frame": "TIT1",
