@@ -200,8 +200,8 @@ class LanguageSelector(QWidget):
             check.toggled.connect(lambda checked, v=value: self._toggle(v, checked))
             layout.addWidget(check)
         layout.addStretch(1)
-        primary_label = QLabel("Основной:")
-        primary_label.setToolTip("Основной язык для Title — его эмодзи отображается перед названием песни.")
+        self.primary_label = QLabel("Основной:")
+        self.primary_label.setToolTip("Основной язык для Title — его эмодзи отображается перед названием песни.")
         self.primary_combo = QComboBox()
         self.primary_combo.setAccessibleName("Основной язык для Title")
         self.primary_combo.setToolTip(
@@ -211,7 +211,7 @@ class LanguageSelector(QWidget):
         self.primary_combo.setMinimumWidth(145)
         self.primary_combo.setMaximumWidth(230)
         self.primary_combo.currentIndexChanged.connect(self._primary_changed)
-        layout.addWidget(primary_label)
+        layout.addWidget(self.primary_label)
         layout.addWidget(self.primary_combo)
         self._refresh_primary_choices()
 
@@ -230,8 +230,10 @@ class LanguageSelector(QWidget):
             for value, check in self._checks.items():
                 with QSignalBlocker(check):
                     check.setChecked(value in selected)
-            if self._primary not in selected:
-                self._primary = next((v for v, _ in self.choices if v in selected), "")
+            if len([v for v, _ in self.choices if v in selected]) == 1:
+                self._primary = next(v for v, _ in self.choices if v in selected)
+            elif self._primary not in selected:
+                self._primary = ""
             self._refresh_primary_choices()
         finally:
             self._updating = False
@@ -241,7 +243,11 @@ class LanguageSelector(QWidget):
         self._unknown = []
 
     def set_primary(self, value: str):
-        new_primary = value if value in self._checks and self._checks[value].isChecked() else ""
+        selected = [v for v, _ in self.choices if self._checks[v].isChecked()]
+        # A single language is always unambiguous; multiple languages require
+        # the user to explicitly confirm the primary language.
+        new_primary = (selected[0] if len(selected) == 1 else
+                       value if value in selected else "")
         if self._primary != new_primary:
             self._primary = new_primary
             self._refresh_primary_choices()
@@ -254,19 +260,34 @@ class LanguageSelector(QWidget):
             selected = [(value, label) for value, label in self.choices
                         if self._checks[value].isChecked()]
             if not selected:
-                self.primary_combo.addItem("— Сначала выбери язык", "")
+                self.primary_combo.addItem("— Выбери язык", "")
                 self.primary_combo.setEnabled(False)
                 self._primary = ""
-                return
-            self.primary_combo.setEnabled(True)
-            for value, label in selected:
-                icon = "⚪️" if value == "Я-рус" else "🔴"
-                self.primary_combo.addItem(f"{icon} {label}", value)
-            index = self.primary_combo.findData(self._primary)
-            if index < 0:
-                index = 0
-                self._primary = self.primary_combo.itemData(index)
-            self.primary_combo.setCurrentIndex(index)
+            else:
+                self.primary_combo.setEnabled(True)
+                if len(selected) > 1:
+                    self.primary_combo.addItem("⚠ Выбери основной", "")
+                for value, label in selected:
+                    icon = "⚪️" if value == "Я-рус" else "🔴"
+                    self.primary_combo.addItem(f"{icon} {label}", value)
+                if len(selected) == 1:
+                    self._primary = selected[0][0]
+                index = self.primary_combo.findData(self._primary)
+                self.primary_combo.setCurrentIndex(max(index, 0))
+        self._refresh_primary_attention()
+
+    def _refresh_primary_attention(self):
+        selected = [v for v, _ in self.choices if self._checks[v].isChecked()]
+        needs_attention = len(selected) > 1 and self._primary not in selected
+        self.primary_label.setProperty("attention", needs_attention)
+        font = self.primary_label.font()
+        font.setUnderline(needs_attention)
+        self.primary_label.setFont(font)
+        self.primary_label.style().unpolish(self.primary_label)
+        self.primary_label.style().polish(self.primary_label)
+        self.primary_combo.setProperty("primaryMissing", needs_attention)
+        self.primary_combo.style().unpolish(self.primary_combo)
+        self.primary_combo.style().polish(self.primary_combo)
 
     def _primary_changed(self, _index: int):
         if self._updating:
@@ -274,12 +295,18 @@ class LanguageSelector(QWidget):
         selected = clean(self.primary_combo.currentData())
         if selected and selected != self._primary:
             self._primary = selected
+            self._refresh_primary_attention()
             self.changed.emit()
 
     def _toggle(self, value: str, checked: bool):
         if self._updating:
             return
-        if not checked and self._primary == value:
+        selected = [v for v, _ in self.choices if self._checks[v].isChecked()]
+        if len(selected) == 1:
+            self._primary = selected[0]  # Automatically select the sole language.
+        elif checked and len(selected) > 1:
+            self._primary = ""  # Explicit reconfirmation on every added language.
+        elif self._primary not in selected:
             self._primary = ""
         self._refresh_primary_choices()
         self.changed.emit()
@@ -1321,6 +1348,7 @@ class MainWindow(QMainWindow):
             QToolButton { text-align: center; }
             QLabel[attention="true"] { color: #f2c94c; }
             QComboBox[invalid="true"], QToolButton[invalid="true"] { border: 2px solid #d85353; background: #342226; }
+            QComboBox[primaryMissing="true"] { border: 1px solid #f2c94c; }
             QCheckBox { spacing: 8px; }
             QCheckBox::indicator { width: 17px; height: 17px; border: 2px solid #71869d; border-radius: 4px; background: #11161c; }
             QCheckBox::indicator:hover { border-color: #a7c2dc; background: #18212b; }
@@ -1446,24 +1474,11 @@ class MainWindow(QMainWindow):
                 else:
                     self._set_control_values(field, control, values)
 
-        # Older MP3 files have no primary-language tag; infer from the Title
-        # symbol order without rewriting their Title on load.
-        lang_values = self._language_values()
+        # For one language, select it automatically. For mixed songs without
+        # a saved primary, never guess from emoji or tag ordering: require an
+        # explicit choice, including on reopening older MP3 files.
         primary_spec = {"kind": "txxx", "frame": "TXXX:PRIMARY_LANGUAGE"}
         saved_primary = read_field(tags, primary_spec)
-        if saved_primary not in lang_values:
-            symbols = self.config.get("title", {}).get("symbols", {})
-            white = symbols.get("russian", "⚪️")
-            red = symbols.get("foreign", "🔴")
-            title_prefix = existing_title.lstrip()
-            white_pos = title_prefix.find(white)
-            red_pos = title_prefix.find(red)
-            if white_pos >= 0 and (red_pos < 0 or white_pos < red_pos) and "Я-рус" in lang_values:
-                saved_primary = "Я-рус"
-            elif red_pos >= 0:
-                saved_primary = next((v for v in ("Я-англ", "Я-ин") if v in lang_values), "")
-            else:
-                saved_primary = next((v for v in lang_values if v != "Я-#"), "")
         self.language_control.set_primary(saved_primary)
 
         self.tit1_unknown = [
