@@ -268,6 +268,14 @@ class LanguageSelector(QWidget):
             self.changed.emit()
 
 
+def wrap_path_label(label: QLabel) -> QLabel:
+    """Wrap long paths without allowing their size hints to widen the window."""
+    label.setWordWrap(True)
+    label.setMinimumWidth(0)
+    label.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+    return label
+
+
 class DropFrame(QFrame):
     fileDropped = Signal(str)
 
@@ -391,7 +399,7 @@ class PlusDropFrame(QFrame):
         self.setObjectName("plusDropFrame")
         layout = QVBoxLayout(self)
         layout.setContentsMargins(10, 8, 10, 8)
-        self.label = QLabel("Перетащи сюда плюс (MP3)")
+        self.label = wrap_path_label(QLabel("Перетащи сюда плюс (MP3)"))
         self.label.setAlignment(Qt.AlignCenter)
         self.label.setObjectName("dropTitle")
         hint = QLabel("Перетащи MP3 — загрузка на FTP начнётся автоматически")
@@ -785,7 +793,7 @@ class MainWindow(QMainWindow):
         grid.addWidget(self.rename_folder, 10, 1, 1, 2)
         grid.addWidget(self.move_folder, 10, 3, 1, 3)
 
-        self.target_label = QLabel("")
+        self.target_label = wrap_path_label(QLabel(""))
         self.target_label.setObjectName("muted")
         grid.addWidget(self.target_label, 11, 1, 1, 5)
 
@@ -956,7 +964,7 @@ class MainWindow(QMainWindow):
         plus_form_widget = QWidget()
         plus_form = QFormLayout(plus_form_widget)
         plus_form.setContentsMargins(0, 0, 0, 0)
-        self.plus_path_label = QLabel("Плюс не выбран")
+        self.plus_path_label = wrap_path_label(QLabel("Плюс не выбран"))
         self.plus_path_label.setObjectName("muted")
         self.plus_path_label.setTextInteractionFlags(Qt.TextSelectableByMouse)
         self.source_url = QLineEdit()
@@ -978,7 +986,7 @@ class MainWindow(QMainWindow):
         url_row.addWidget(self.check_plus_btn)
         url_row.addWidget(self.open_plus_btn)
 
-        self.plus_link_status = QLabel("— ссылка не проверена")
+        self.plus_link_status = wrap_path_label(QLabel("— ссылка не проверена"))
         self.plus_link_status.setObjectName("muted")
 
         plus_form.addRow("Файл плюса", self.plus_path_label)
@@ -1173,8 +1181,7 @@ class MainWindow(QMainWindow):
         tools_section.add_widget(tools_widget)
         body_layout.addWidget(tools_section)
 
-        self.warning_label = QLabel("")
-        self.warning_label.setWordWrap(True)
+        self.warning_label = wrap_path_label(QLabel(""))
         self.warning_label.setObjectName("warning")
         body_layout.addWidget(self.warning_label)
         body_layout.addStretch(1)
@@ -1183,7 +1190,7 @@ class MainWindow(QMainWindow):
         outer.addWidget(scroll, 1)
 
         bottom = QHBoxLayout()
-        self.status = QLabel("Готов к загрузке MP3")
+        self.status = wrap_path_label(QLabel("Готов к загрузке MP3"))
         self.status.setObjectName("muted")
         bottom.addWidget(self.status, 1)
         self.open_folder_btn = QPushButton("Открыть папку")
@@ -1224,7 +1231,7 @@ class MainWindow(QMainWindow):
         self.move_folder.toggled.connect(self._update_target_preview)
         self.rename_folder.toggled.connect(self._update_target_preview)
         language_control = self.controls.get("language")
-        if isinstance(language_control, MultiSelectButton):
+        if isinstance(language_control, (MultiSelectButton, LanguageSelector)):
             language_control.changed.connect(self._language_changed)
         elif isinstance(language_control, QComboBox):
             language_control.currentIndexChanged.connect(
@@ -1900,18 +1907,12 @@ class MainWindow(QMainWindow):
         return self._get_control_values(field, control) if field and control else []
 
     def _title_symbol(self) -> str:
-        values = set(self._language_values())
-        has_ru = "Я-рус" in values
-        has_foreign = bool(values.intersection({"Я-англ", "Я-ин"}))
+        primary = self.language_control.primary()
         symbols = self.config.get("title", {}).get("symbols", {})
-        white = symbols.get("russian", "⚪️")
-        red = symbols.get("foreign", "🔴")
-        if has_ru and has_foreign:
-            return red + white if self.language_control.primary() in {"Я-англ", "Я-ин"} else white + red
-        if has_ru:
-            return white
-        if has_foreign:
-            return red
+        if primary == "Я-рус":
+            return symbols.get("russian", "⚪️")
+        if primary in {"Я-англ", "Я-ин"}:
+            return symbols.get("foreign", "🔴")
         return ""
 
     def generated_title(self) -> str:
@@ -2016,7 +2017,7 @@ class MainWindow(QMainWindow):
             trim = clean(trim_cfg.get("symbol")) or "✂️"
             pattern = (
                 r"^(\s*(?:" + re.escape(trim) + r"\s*)?)"
-                r"(?:(?:" + re.escape(white) + "|" + re.escape(red) + r")+\s*)?"
+                r"(?:(?:" + re.escape(white) + "|" + re.escape(red) + r")\s*)*"
             )
             original = self.display_title.text()
             match = re.match(pattern, original)
