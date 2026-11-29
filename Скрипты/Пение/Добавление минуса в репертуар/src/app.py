@@ -857,7 +857,8 @@ class MainWindow(QMainWindow):
         year_search.clicked.connect(self.search_year_google)
         year_row.addWidget(year_search)
         year_row.addStretch(1)
-        search_form.addRow("Год", year_row)
+        self.year_label = QLabel("Год *")
+        search_form.addRow(self.year_label, year_row)
 
         for field in self.config["fields"]:
             if field["id"] in {"rating", "language"}:
@@ -1269,6 +1270,7 @@ class MainWindow(QMainWindow):
         self.trim_needed.toggled.connect(self._refresh_title_indicators)
         self.folder_name.textEdited.connect(lambda _t: self._update_target_preview())
         self.year.editingFinished.connect(self._suggest_era)
+        self.year.textChanged.connect(lambda _text: self._update_tags_section_status())
         self.move_folder.toggled.connect(self._update_target_preview)
         self.rename_folder.toggled.connect(self._update_target_preview)
         language_control = self.controls.get("language")
@@ -1472,6 +1474,7 @@ class MainWindow(QMainWindow):
             if re.match(r"^[^\s;]{1,8}-", value)
         ]
         self._show_unknown_warning()
+        self._update_tags_section_status()
 
         self.title_manual = bool(existing_title)
         self.display_title.setText(existing_title if existing_title else self.generated_title())
@@ -1627,6 +1630,7 @@ class MainWindow(QMainWindow):
 
         self._set_invalid_state(field, control, invalid)
         self._update_attention_label(field, control)
+        self._update_tags_section_status()
 
     def _revalidate_control(self, field, control):
         values = self._canonicalize_values(field, self._get_control_values(field, control))
@@ -1634,6 +1638,7 @@ class MainWindow(QMainWindow):
         invalid = [value for value in values if value not in allowed]
         self._set_invalid_state(field, control, invalid)
         self._update_attention_label(field, control)
+        self._update_tags_section_status()
 
     def _update_attention_label(self, field, control):
         label = self.field_labels.get(field["id"])
@@ -1656,6 +1661,28 @@ class MainWindow(QMainWindow):
         label.setFont(font)
         label.style().unpolish(label)
         label.style().polish(label)
+
+    def _update_tags_section_status(self):
+        """Green only when required categories and year are actually complete."""
+        if not hasattr(self, "year") or "tags" not in self.sections:
+            return
+        if not self.current_path:
+            self._set_section_status("tags", "none")
+            return
+        year = self.year.text().strip()
+        complete = year.isdigit() and 1900 <= int(year) <= 2100
+        for field in self.config["fields"]:
+            if not field.get("attention_required") or field["section"] not in {"performance", "search"}:
+                continue
+            control = self.controls.get(field["id"])
+            if control is None or field["id"] in self.invalid_fields:
+                complete = False
+                continue
+            values = self._canonicalize_values(field, self._get_control_values(field, control))
+            placeholder = clean(field.get("placeholder_value"))
+            if not values or (placeholder and placeholder in values):
+                complete = False
+        self._set_section_status("tags", "ok" if complete else "none")
 
     def _get_control_values(self, field, control) -> list[str]:
         if isinstance(control, QLineEdit):
@@ -2478,6 +2505,10 @@ class MainWindow(QMainWindow):
             placeholder = clean(field.get("placeholder_value"))
             if not values or (placeholder and placeholder in values):
                 important.append(field["label"] + " — не выбрано")
+
+        year = self.year.text().strip()
+        if not year:
+            important.append("Год — не указан")
 
         if self._language_values() and "Я-#" not in self._language_values():
             if not self.language_control.primary():
@@ -3551,6 +3582,7 @@ class MainWindow(QMainWindow):
         self.unmapped_structured_tags.clear()
         self.tit1_unknown.clear()
         self._reset_controls_to_defaults()
+        self._update_tags_section_status()
         self.rename_folder.setChecked(False)
         self.move_folder.setChecked(False)
         self.move_folder.setEnabled(False)
