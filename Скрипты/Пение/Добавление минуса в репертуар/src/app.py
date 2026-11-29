@@ -2499,7 +2499,7 @@ class MainWindow(QMainWindow):
         layout.addWidget(summary)
         report = QPlainTextEdit()
         report.setReadOnly(True)
-        report.setLineWrapMode(QPlainTextEdit.WidgetWidth)
+        report.setLineWrapMode(QPlainTextEdit.LineWrapMode.WidgetWidth)
         blocks = []
         if important:
             blocks.append("ВАЖНО ПРОВЕРИТЬ\n" + "\n".join("• " + v for v in important))
