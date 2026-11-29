@@ -584,14 +584,6 @@ class MainWindow(QMainWindow):
         for value, label in self.config["filename"].get("length_options", [["", "—"], ["F", "F — полная"], ["S", "S — сокращённая"]]):
             self.length_version.addItem(label, value)
 
-        language_field = self.field_defs.get("language")
-        if language_field is None:
-            raise RuntimeError("В config.json отсутствует поле language")
-        self.language_control = self._make_field_control(language_field)
-        self.language_label = QLabel(language_field["label"])
-        self.controls["language"] = self.language_control
-        self.field_labels["language"] = self.language_label
-
         rating_field = self.field_defs["rating"]
         self.rating_control = self._make_field_control(rating_field)
         self.rating_control.setToolTip("Оценка реакции зала; половинки звезды сохраняются в ID3 POPM для MusicBee.")
@@ -666,10 +658,8 @@ class MainWindow(QMainWindow):
         chips.addStretch(1)
         grid.addLayout(chips, 5, 1, 1, 5)
 
-        grid.addWidget(self.language_label, 6, 0)
-        grid.addWidget(self.language_control, 6, 1, 1, 2)
-        grid.addWidget(self.rating_label, 6, 3)
-        grid.addWidget(self.rating_control, 6, 4, 1, 2)
+        grid.addWidget(self.rating_label, 6, 0)
+        grid.addWidget(self.rating_control, 6, 1, 1, 2)
 
         grid.addWidget(QLabel("Файл минуса"), 7, 0)
         grid.addWidget(self.filename, 7, 1, 1, 4)
@@ -723,7 +713,7 @@ class MainWindow(QMainWindow):
         search_form.addRow("Год", year_row)
 
         for field in self.config["fields"]:
-            if field["id"] in {"language", "rating"}:
+            if field["id"] == "rating":
                 continue
             control = self._make_field_control(field)
             field_label = QLabel(field["label"])
