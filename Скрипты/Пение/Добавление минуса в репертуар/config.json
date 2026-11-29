@@ -635,9 +635,7 @@
         "prefix": "с-"
       },
       "placeholder_value": "с-#",
-      "default": [
-        "с-#"
-      ],
+      "default": [],
       "options": [
         [
           "с-#",
@@ -708,7 +706,7 @@
           "Родителям"
         ]
       ],
-      "attention_required": true,
+      "attention_required": false,
       "attention_mode": "placeholder"
     },
     {
