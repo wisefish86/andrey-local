@@ -709,7 +709,7 @@ class MainWindow(QMainWindow):
         self.language_control = LanguageSelector()
         language_field = self.field_defs["language"]
         self.controls["language"] = self.language_control
-        self.language_label = QLabel("Языки")
+        self.language_label = QLabel("Языки *")
         self.field_labels["language"] = self.language_label
         self.language_control.setToolTip("Отметь языки галочками; круглой кнопкой справа от языка укажи основной для Title.")
 
@@ -718,18 +718,18 @@ class MainWindow(QMainWindow):
         self.filename = QLineEdit()
         self.folder_name = QLineEdit()
 
-        grid.addWidget(QLabel("Исполнитель"), 0, 0)
+        grid.addWidget(QLabel("Исполнитель *"), 0, 0)
         grid.addWidget(self.artist, 0, 1, 1, 2)
         grid.addWidget(QLabel("Версия"), 0, 3)
         grid.addWidget(self.version, 0, 4, 1, 2)
 
-        grid.addWidget(QLabel("Название"), 1, 0)
+        grid.addWidget(QLabel("Название *"), 1, 0)
         grid.addWidget(self.clean_title, 1, 1, 1, 4)
         self.reset_clean_title_btn = QPushButton("По шаблону")
         self.reset_clean_title_btn.clicked.connect(self.reset_clean_title_template)
         grid.addWidget(self.reset_clean_title_btn, 1, 5)
 
-        grid.addWidget(QLabel("Название (Title)"), 2, 0)
+        grid.addWidget(QLabel("Название (Title) *"), 2, 0)
         grid.addWidget(self.display_title, 2, 1, 1, 4)
         self.reset_title_btn = QPushButton("По шаблону")
         reset_title = self.reset_title_btn
@@ -785,7 +785,7 @@ class MainWindow(QMainWindow):
         grid.addWidget(self.rating_label, 7, 0)
         grid.addWidget(self.rating_control, 7, 1, 1, 2)
 
-        grid.addWidget(QLabel("Файл минуса"), 8, 0)
+        grid.addWidget(QLabel("Файл минуса *"), 8, 0)
         grid.addWidget(self.filename, 8, 1, 1, 4)
         self.reset_filename_btn = QPushButton("По шаблону")
         self.reset_filename_btn.clicked.connect(self.reset_filename_template)
@@ -840,7 +840,7 @@ class MainWindow(QMainWindow):
             if field["id"] in {"rating", "language"}:
                 continue
             control = self._make_field_control(field)
-            field_label = QLabel(field["label"])
+            field_label = QLabel(field["label"] + (" *" if field.get("attention_required") else ""))
             self.controls[field["id"]] = control
             self.field_labels[field["id"]] = field_label
             section = field["section"]
@@ -2439,6 +2439,88 @@ class MainWindow(QMainWindow):
                 summary + "\n\nНе удалось предложить обновление репертуара: " + str(exc)
             )
 
+    def _pre_save_review(self, tags) -> bool:
+        """One non-blocking completeness review; filesystem and invalid ID3
+        problems remain the responsibility of _validate().
+        """
+        important = []
+        recommended = []
+
+        for field in self.config["fields"]:
+            if not field.get("attention_required"):
+                continue
+            values = self._canonicalize_values(
+                field, self._get_control_values(field, self.controls[field["id"]])
+            )
+            placeholder = clean(field.get("placeholder_value"))
+            if not values or (placeholder and placeholder in values):
+                important.append(field["label"] + " — не выбрано")
+
+        if self._language_values() and "Я-#" not in self._language_values():
+            if not self.language_control.primary():
+                important.append("Основной язык — не выбран")
+
+        title = self.display_title.text().strip()
+        if not title:
+            important.append("Название (Title) — пустое")
+        elif title != self.generated_title():
+            recommended.append("Title отличается от шаблона — проверь ручные изменения")
+
+        expected_stem = self.generated_filename()[:-4]
+        actual_stem = self.filename.text().strip()
+        if actual_stem.lower().endswith(".mp3"):
+            actual_stem = actual_stem[:-4]
+        if actual_stem and expected_stem and actual_stem != expected_stem:
+            recommended.append("Имя MP3 отличается от шаблона")
+
+        cfg = self.config.get("audio_analysis", {})
+        bpm = read_field(tags, {"kind": "text", "frame": cfg.get("bpm_frame", "TBPM")})
+        gain = read_field(tags, {"kind": "txxx", "frame": cfg.get("replaygain_gain_frame", "TXXX:replaygain_track_gain")})
+        peak = read_field(tags, {"kind": "txxx", "frame": cfg.get("replaygain_peak_frame", "TXXX:replaygain_track_peak")})
+        if not bpm:
+            recommended.append("BPM — не указан")
+        if not gain or not peak:
+            recommended.append("ReplayGain — отсутствует gain и/или peak")
+        if not self.source_url.text().strip():
+            recommended.append("Плюс песни — нет ссылки WOAS")
+        if not self.lyrics_edit.toPlainText().strip() and not self._has_synced_lyrics:
+            recommended.append("Текст песни — отсутствуют USLT, LRC и SYLT")
+
+        if not important and not recommended:
+            return True
+
+        dialog = QDialog(self)
+        dialog.setWindowTitle("Проверка перед сохранением")
+        dialog.resize(600, 430)
+        layout = QVBoxLayout(dialog)
+        summary = QLabel(
+            f"Важных замечаний: {len(important)} · Рекомендаций: {len(recommended)}"
+        )
+        layout.addWidget(summary)
+        report = QPlainTextEdit()
+        report.setReadOnly(True)
+        report.setLineWrapMode(QPlainTextEdit.WidgetWidth)
+        blocks = []
+        if important:
+            blocks.append("ВАЖНО ПРОВЕРИТЬ\n" + "\n".join("• " + v for v in important))
+        if recommended:
+            blocks.append("РЕКОМЕНДУЕТСЯ\n" + "\n".join("• " + v for v in recommended))
+        report.setPlainText("\n\n".join(blocks))
+        layout.addWidget(report, 1)
+        caption = QLabel("Можно вернуться к полям или сохранить с замечаниями.")
+        layout.addWidget(caption)
+        buttons = QHBoxLayout()
+        buttons.addStretch(1)
+        back = QPushButton("Вернуться к заполнению")
+        back.setDefault(True)
+        back.clicked.connect(dialog.reject)
+        proceed = QPushButton("Всё равно сохранить")
+        proceed.clicked.connect(dialog.accept)
+        buttons.addWidget(back)
+        buttons.addWidget(proceed)
+        layout.addLayout(buttons)
+        return dialog.exec() == QDialog.Accepted
+
     def save_all(self):
         if not self.current_path:
             return
@@ -2454,6 +2536,9 @@ class MainWindow(QMainWindow):
             dest_file, folder_action, original_folder = self._validate()
             folder_target = folder_action.get("target")
             tags = load_tags(original_path)
+            if not self._pre_save_review(tags):
+                self.status.setText("Сохранение отменено: вернись к заполнению полей.")
+                return
             original_tags_snapshot = copy.deepcopy(tags)
             plan = self._make_plan(tags)
 
