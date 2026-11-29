@@ -6,7 +6,7 @@ from typing import Any
 import mutagen.id3 as id3
 from mutagen.id3 import ID3, ID3NoHeaderError
 
-RATING_OWNER = "Windows Media Player 9 Series"
+RATING_OWNER = "MusicBee"
 
 
 def clean(value: Any) -> str:
@@ -157,8 +157,14 @@ def read_rating(tags: ID3) -> str:
 
 
 def write_rating(tags: ID3, value: str) -> None:
-    rating = int(value)
     frame = preferred_popm(tags)
+    if not value:
+        if frame is not None:
+            tags.delall(frame.HashKey)
+        return
+    rating = int(value)
+    if not 1 <= rating <= 255:
+        raise ValueError("POPM rating must be between 1 and 255.")
     if frame is not None:
         frame.rating = rating
     else:
