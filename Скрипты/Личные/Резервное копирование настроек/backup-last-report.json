@@ -1,16 +1,16 @@
 ﻿{
-    "Started":  "2026-11-30T09:30:03.6036701+03:00",
-    "Finished":  "2026-11-30T09:30:09.1828357+03:00",
+    "Started":  "2026-11-30T21:00:02.8023956+03:00",
+    "Finished":  "2026-11-30T21:00:07.6679256+03:00",
     "Destination":  "D:\\YandexDisk\\Архив\\Backup\\Программы",
-    "Copied":  0,
-    "Unchanged":  34,
-    "Deferred":  0,
+    "Copied":  1,
+    "Unchanged":  32,
+    "Deferred":  1,
     "Failed":  0,
     "Files":  [
                   {
                       "Name":  "Flow Launcher",
                       "File":  "Flow Launcher\\Favorites.conf",
-                      "Status":  "Unchanged",
+                      "Status":  "Copied",
                       "Error":  ""
                   },
                   {
@@ -27,9 +27,9 @@
                   },
                   {
                       "Name":  "CorelDRAW GMS",
-                      "File":  "CorelDRAW\\CorelDRAW Graphics Suite 2026\\Draw\\GlobalMacros.gms",
-                      "Status":  "Unchanged",
-                      "Error":  ""
+                      "File":  "*.gms",
+                      "Status":  "Deferred",
+                      "Error":  "Application is running; wait until it closes."
                   },
                   {
                       "Name":  "Adobe Photoshop",
