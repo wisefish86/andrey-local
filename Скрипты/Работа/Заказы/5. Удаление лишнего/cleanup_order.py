@@ -5,6 +5,11 @@ import subprocess
 import pathlib
 import logging
 from datetime import datetime
+import json
+import re
+
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent))
+from order_windows import wait_for_unlocked, copy_text, message, open_bitrix
 
 # ================= НАСТРОЙКИ =================
 ARCHIVE_DIR = pathlib.Path(r"D:\YandexDisk\Проекты\Работа в Компас\Заказы\# Заказы. Архив (залил на ЯД)")
@@ -130,6 +135,28 @@ if not folder.exists() or not folder.is_dir():
     logger.error("Целевая папка не существует или не является папкой.")
     sys.exit(1)
 
+# --- Сохраняем номер заказа до удаления папки ---
+order_number = ""
+order_json = folder / "- Данные заказа.json"
+if order_json.exists():
+    try:
+        with open(order_json, encoding="utf-8-sig") as f:
+            value = json.load(f).get("order_number", "")
+        if isinstance(value, (str, int)) and not isinstance(value, bool):
+            order_number = str(value).strip()
+    except (OSError, ValueError, AttributeError) as e:
+        logger.error("Ошибка чтения номера заказа: %s", e)
+        sys.exit(1)
+else:
+    # Старые заказы без нового JSON: только однозначный номер из начала имени.
+    match = re.match(r"^Заказ\s+(\d+)(?:\s|$)", folder.name, re.IGNORECASE)
+    if match:
+        order_number = match.group(1)
+        logger.info("Номер старого заказа определён по названию папки.")
+if not order_number:
+    logger.error("Номер заказа не найден. Очистка не начата.")
+    sys.exit(1)
+
 # --- Проверка архивной папки ---
 if not ARCHIVE_DIR.exists() or not ARCHIVE_DIR.is_dir():
     logger.error(f"Архивная папка не найдена: {ARCHIVE_DIR}")
@@ -194,6 +221,11 @@ if answer not in ("1", "да"):
     print("Отменено. Ничего не изменено.")
     sys.exit(0)
 
+# --- Неразрушающая проверка перед удалением ---
+if not wait_for_unlocked(folder, logger):
+    logger.info("Очистка отменена пользователем.")
+    sys.exit(0)
+
 # --- Шаг 1: копирование PNG ---
 try:
     for f in png_files:
@@ -234,6 +266,20 @@ try:
 except Exception as e:
     logger.error(f"Ошибка создания txt-маркера: {e}")
     print(f"!!! Ошибка создания txt-маркера: {e}")
+    sys.exit(1)
+
+# --- Следующий шаг после успешной очистки ---
+try:
+    copy_text(order_number)
+    logger.info("Номер заказа скопирован в буфер обмена: %s", order_number)
+    message(f"Очистка завершена. Номер заказа {order_number} скопирован.\n\nПосле ОК откроется Битрикс24. Вставьте номер в поиск (Ctrl+V).")
+    if not open_bitrix():
+        logger.warning("Не удалось открыть или активировать Битрикс24.")
+        message("Очистка выполнена, номер в буфере обмена.\nОткройте Битрикс24 вручную и вставьте номер в поиск.\nЕсли окно не найдено, можно задать ORDER_BITRIX24_URL.", error=True)
+        sys.exit(1)
+except (OSError, ValueError, TimeoutError) as e:
+    logger.error("Очистка выполнена, но финальный шаг не завершён: %s", e)
+    message(f"Очистка выполнена. Номер заказа: {order_number}\nНе удалось завершить финальный шаг: {e}", error=True)
     sys.exit(1)
 
 print()
