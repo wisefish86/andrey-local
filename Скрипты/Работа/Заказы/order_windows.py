@@ -196,13 +196,12 @@ def activate_window(names, timeout=3):
         time.sleep(0.25)
 
 
-def open_yandex_disk(path):
-    """Открывает известную локальную папку Яндекс.Диска."""
-    path = Path(path)
-    if not path.is_dir():
-        raise FileNotFoundError(path)
-    os.startfile(str(path))
-    return activate_window((path.name, "Яндекс.Диск", "Yandex Disk"), timeout=5)
+def open_yandex_disk(shortcut):
+    """Запускает приложение Яндекс.Диск через ярлык, не открывая папку."""
+    shortcut = Path(shortcut)
+    if not shortcut.is_file() or shortcut.suffix.lower() != ".lnk":
+        raise FileNotFoundError(f"Ярлык Яндекс.Диска не найден: {shortcut}")
+    os.startfile(str(shortcut))
 
 
 def open_bitrix():
