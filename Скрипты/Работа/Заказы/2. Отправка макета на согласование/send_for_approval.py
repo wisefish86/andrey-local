@@ -36,15 +36,6 @@ def get_greeting():
     else:
         return "Здравствуйте"
 
-def extract_manager_from_folder(folder_name):
-    """
-    Из имени папки вида "Заказ N от даты (Клиент) - Менеджер"
-    извлекает часть после " - ". Если нет дефиса, возвращает None.
-    """
-    if " - " in folder_name:
-        return folder_name.split(" - ", 1)[1].strip()
-    return None
-
 def read_emails_from_file(file_path):
     """Читает файл с email-ами (через запятую) и возвращает список."""
     if not file_path.exists():
@@ -146,29 +137,40 @@ if not folder.exists() or not folder.is_dir():
 folder_name = folder.name
 subject = f"Согласование макета, {folder_name}"
 
-# --- Определяем менеджера из имени папки ---
-manager_name = extract_manager_from_folder(folder_name)
-cc_emails = []
-if manager_name and manager_name in MANAGER_EMAILS:
-    cc_emails.append(MANAGER_EMAILS[manager_name])
-    logger.info(f"Менеджер: {manager_name} -> копия: {cc_emails[0]}")
-else:
-    logger.info("Менеджер не определён, копия не добавляется.")
-
-# --- Читаем email-ы получателей из файла ---
-emails_file = folder / EMAILS_FILENAME
-to_emails = []
+# --- Читаем менеджера и получателей из JSON заказа ---
 new_json = folder / ORDER_JSON_FILENAME
+order_data = {}
 if new_json.exists():
     try:
         with open(new_json, encoding="utf-8-sig") as f:
-            to_emails = json.load(f).get("emails", [])
+            order_data = json.load(f)
+        if not isinstance(order_data, dict):
+            raise ValueError("Ожидался JSON-объект заказа")
     except (OSError, ValueError, TypeError) as e:
         logger.error(f"Ошибка чтения JSON заказа: {e}")
+        sys.exit(1)
 else:
-    to_emails = read_emails_from_file(emails_file)
+    logger.warning(f"{ORDER_JSON_FILENAME} не найден.")
+
+manager_name = order_data.get("manager")
+manager_key = " ".join(manager_name.split()).casefold() if isinstance(manager_name, str) else ""
+manager_email = next(
+    (email for name, email in MANAGER_EMAILS.items()
+     if name.casefold() == manager_key),
+    None
+)
+cc_emails = []
+if manager_email:
+    cc_emails.append(manager_email)
+    logger.info(f"Менеджер из JSON: {manager_name} -> копия: {manager_email}")
+else:
+    logger.warning(f"Менеджер в JSON отсутствует или не найден в справочнике: {manager_name!r}. Копия не добавляется.")
+    # Не открываем письмо без обязательной копии менеджеру.
+    sys.exit(1)
+
+to_emails = order_data.get("emails", [])
 if not to_emails:
-    logger.warning(f"Файл {EMAILS_FILENAME} не найден или пуст. Получатели не указаны.")
+    logger.warning("В JSON заказа получатели не указаны.")
 else:
     logger.info(f"Получатели: {', '.join(to_emails)}")
 
