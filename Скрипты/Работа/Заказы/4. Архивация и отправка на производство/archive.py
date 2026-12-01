@@ -7,6 +7,10 @@ import webbrowser
 import urllib.parse
 import json
 from datetime import datetime
+import tempfile
+
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent))
+from order_windows import wait_for_unlocked, copy_file, message, open_yandex_disk
 
 # Попытка импортировать модули для проверки версии
 try:
@@ -26,6 +30,7 @@ EXCLUDE_SUFFIXES = [".tmp"]                      # временные расши
 CDR_PREFIX = "[на печать]"                        # префикс для проверяемых файлов
 CHECK_CDR_VERSION = True                          # проверять ли версию CorelDRAW
 LOG_FILENAME = "archive.log"
+YANDEX_DISK_DIR = pathlib.Path(os.environ.get("ORDER_YANDEX_DISK_DIR", r"D:\YandexDisk"))
 
 EMAILS_FILENAME = "- Emails для согласования.txt"
 ORDER_JSON_FILENAME = "- Данные заказа.json"
@@ -123,37 +128,28 @@ def is_temp_file(file_path: pathlib.Path) -> bool:
 def create_archive(source_folder, archive_name, exclude_pattern, exclude_exts, exclude_files):
     """Создаёт ZIP-архив без сжатия ВНУТРИ папки заказа, исключая определённые файлы и расширения."""
     archive_path = source_folder / f"{archive_name}.zip"
-    # Если архив уже существует, удалим его, чтобы не добавлять в новый
-    if archive_path.exists():
-        archive_path.unlink()
-    with zipfile.ZipFile(archive_path, 'w', zipfile.ZIP_STORED) as zipf:
-        for file_path in source_folder.rglob('*'):
-            if file_path.is_dir():
-                continue
-            if file_path == archive_path:  # исключаем сам архив
-                continue
-            # Исключаем по расширению
-            if file_path.suffix.lower() in exclude_exts:
-                continue
-            # Исключаем по точному имени файла
-            if file_path.name in exclude_files:
-                continue
-            # Исключаем временные файлы Office/LibreOffice (~$..., .~lock..., *.tmp)
-            if is_temp_file(file_path):
-                logger.debug(f"Пропущен временный файл: {file_path.name}")
-                continue
-            # Исключаем по паттерну в имени
-            if exclude_pattern in file_path.name:
-                continue
-            arcname = file_path.relative_to(source_folder)
-            try:
-                zipf.write(file_path, arcname)
-            except PermissionError as e:
-                logger.warning(f"Пропущен заблокированный файл {file_path.name}: {e}")
-                continue
-            except OSError as e:
-                logger.warning(f"Пропущен файл {file_path.name} из-за ошибки ОС: {e}")
-                continue
+    # Публикуем ZIP только после успешной записи всех файлов.
+    fd, temp_name = tempfile.mkstemp(prefix=".order_archive_", suffix=".tmp", dir=source_folder)
+    os.close(fd)
+    temp_path = pathlib.Path(temp_name)
+    try:
+        with zipfile.ZipFile(temp_path, 'w', zipfile.ZIP_STORED) as zipf:
+            for file_path in source_folder.rglob('*'):
+                if not file_path.is_file():
+                    continue
+                if file_path in (archive_path, temp_path):
+                    continue
+                if file_path.suffix.lower() in exclude_exts:
+                    continue
+                if file_path.name in exclude_files or is_temp_file(file_path):
+                    continue
+                if exclude_pattern in file_path.name:
+                    continue
+                zipf.write(file_path, file_path.relative_to(source_folder))
+        os.replace(temp_path, archive_path)
+    finally:
+        if temp_path.exists():
+            temp_path.unlink()
     return archive_path
 
 
@@ -286,6 +282,11 @@ if not folder.exists() or not folder.is_dir():
     logger.error("Target folder does not exist or is not a directory.")
     sys.exit(1)
 
+# --- Проверка блокировок до работы с файлами ---
+if not wait_for_unlocked(folder, logger):
+    logger.info("Операция отменена пользователем.")
+    sys.exit(0)
+
 # --- Переменная для хранения пути к файлу ошибок (если будет создан) ---
 error_file_path = None
 
@@ -336,8 +337,17 @@ if expected_archive_path.exists():
     logger.info(f"Архив уже существует, пересоздание пропущено: {archive_path}")
 else:
     # --- Создание архива ВНУТРИ папки заказа с учётом исключений ---
-    archive_path = create_archive(folder, folder.name, EXCLUDE_PATTERN, EXCLUDE_EXTENSIONS, EXCLUDE_FILES)
-    logger.info(f"Archive created inside order folder: {archive_path}")
+    while True:
+        try:
+            archive_path = create_archive(folder, folder.name, EXCLUDE_PATTERN, EXCLUDE_EXTENSIONS, EXCLUDE_FILES)
+            logger.info(f"Archive created inside order folder: {archive_path}")
+            break
+        except OSError as e:
+            logger.error(f"Архив не создан: {e}")
+            if not wait_for_unlocked(folder, logger):
+                sys.exit(0)
+            if input("Устраните ошибку. Enter — повторить создание архива, 0 — отменить: ").strip() == "0":
+                sys.exit(0)
 
 # --- Открытие почтового клиента: письмо в производство ---
 archive_name_without_ext = archive_path.stem
@@ -413,5 +423,17 @@ if error_file_path and error_file_path.exists():
         logger.info(f"Opened error file: {error_file_path.name}")
     except Exception as e:
         logger.error(f"Failed to open error file: {e}")
+
+# --- Передача архива в буфер, Яндекс.Диск открывается последним ---
+try:
+    copy_file(archive_path)
+    logger.info("Архив скопирован как файл: %s", archive_path)
+    message("Архив скопирован в буфер обмена.\n\nПосле ОК откроется Яндекс.Диск. Выберите нужную папку и нажмите Ctrl+V.")
+    if not open_yandex_disk(YANDEX_DISK_DIR):
+        logger.warning("Яндекс.Диск открыт, но активация окна не подтверждена.")
+except (OSError, ValueError, TimeoutError) as e:
+    logger.error("Не удалось выполнить финальный шаг: %s", e)
+    message(f"Архив сохранён: {archive_path}\n\nНе удалось завершить передачу: {e}", error=True)
+    sys.exit(1)
 
 logger.info("=== Archive finished ===")
