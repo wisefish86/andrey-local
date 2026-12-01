@@ -272,11 +272,11 @@ except Exception as e:
 try:
     copy_text(order_number)
     logger.info("Номер заказа скопирован в буфер обмена: %s", order_number)
-    message(f"Очистка завершена. Номер заказа {order_number} скопирован.\n\nПосле ОК откроется Битрикс24. Вставьте номер в поиск (Ctrl+V).")
-    if not open_bitrix():
-        logger.warning("Не удалось открыть или активировать Битрикс24.")
-        message("Очистка выполнена, номер в буфере обмена.\nОткройте Битрикс24 вручную и вставьте номер в поиск.\nЕсли окно не найдено, можно задать ORDER_BITRIX24_URL.", error=True)
-        sys.exit(1)
+    message(f"Очистка завершена. Номер заказа {order_number} скопирован.\n\nВставьте номер в поиск Битрикс24 (Ctrl+V).")
+    try:
+        open_bitrix()
+    except Exception as e:
+        logger.debug("Необязательная активация Битрикс24: %s", e)
 except (OSError, ValueError, TimeoutError) as e:
     logger.error("Очистка выполнена, но финальный шаг не завершён: %s", e)
     message(f"Очистка выполнена. Номер заказа: {order_number}\nНе удалось завершить финальный шаг: {e}", error=True)
