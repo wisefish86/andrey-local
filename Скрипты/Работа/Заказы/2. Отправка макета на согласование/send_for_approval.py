@@ -180,8 +180,8 @@ logger.info(f"Приветствие: {greeting}")
 
 # --- Формируем тело письма ---
 try:
-    with open(script_dir / "approval_template.json", encoding="utf-8-sig") as f:
-        template = json.load(f)["body"]
+    with open(script_dir / "approval_template.txt", encoding="utf-8-sig") as f:
+        template = f.read()
     body = template.replace("{greeting}", greeting)
 except (OSError, ValueError, KeyError, TypeError, AttributeError) as e:
     logger.error(f"Ошибка шаблона письма: {e}")
