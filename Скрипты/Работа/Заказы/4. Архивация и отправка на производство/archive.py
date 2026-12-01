@@ -30,7 +30,7 @@ EXCLUDE_SUFFIXES = [".tmp"]                      # временные расши
 CDR_PREFIX = "[на печать]"                        # префикс для проверяемых файлов
 CHECK_CDR_VERSION = True                          # проверять ли версию CorelDRAW
 LOG_FILENAME = "archive.log"
-YANDEX_DISK_DIR = pathlib.Path(os.environ.get("ORDER_YANDEX_DISK_DIR", r"D:\YandexDisk"))
+YANDEX_DISK_SHORTCUT = pathlib.Path(os.environ.get("ORDER_YANDEX_DISK_SHORTCUT", r"D:\YandexDisk\Ресурсы\Автоматизация\Ярлыки программ для Listary\Яндекс.Диск.lnk"))
 
 EMAILS_FILENAME = "- Emails для согласования.txt"
 ORDER_JSON_FILENAME = "- Данные заказа.json"
@@ -428,9 +428,9 @@ if error_file_path and error_file_path.exists():
 try:
     copy_file(archive_path)
     logger.info("Архив скопирован как файл: %s", archive_path)
-    message("Архив скопирован в буфер обмена.\n\nПосле ОК откроется Яндекс.Диск. Выберите нужную папку и нажмите Ctrl+V.")
-    if not open_yandex_disk(YANDEX_DISK_DIR):
-        logger.warning("Яндекс.Диск открыт, но активация окна не подтверждена.")
+    message("Архив скопирован в буфер обмена.\n\nПосле ОК запустится приложение Яндекс.Диск. Выберите нужную папку и нажмите Ctrl+V.")
+    open_yandex_disk(YANDEX_DISK_SHORTCUT)
+    logger.info("Запущен ярлык приложения Яндекс.Диск.")
 except (OSError, ValueError, TimeoutError) as e:
     logger.error("Не удалось выполнить финальный шаг: %s", e)
     message(f"Архив сохранён: {archive_path}\n\nНе удалось завершить передачу: {e}", error=True)
