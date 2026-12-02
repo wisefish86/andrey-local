@@ -428,12 +428,17 @@ if error_file_path and error_file_path.exists():
 try:
     copy_file(archive_path)
     logger.info("Архив скопирован как файл: %s", archive_path)
-    message("Архив скопирован в буфер обмена.\n\nПосле ОК запустится приложение Яндекс.Диск. Выберите нужную папку и нажмите Ctrl+V.")
-    open_yandex_disk(YANDEX_DISK_SHORTCUT)
-    logger.info("Запущен ярлык приложения Яндекс.Диск.")
 except (OSError, ValueError, TimeoutError) as e:
-    logger.error("Не удалось выполнить финальный шаг: %s", e)
-    message(f"Архив сохранён: {archive_path}\n\nНе удалось завершить передачу: {e}", error=True)
+    logger.error("Не удалось скопировать архив: %s", e)
+    message(f"Архив сохранён: {archive_path}\n\nНе удалось скопировать в буфер обмена: {e}", error=True)
     sys.exit(1)
+
+message("Архив скопирован в буфер обмена.\n\nВыберите нужную папку в Яндекс.Диске и нажмите Ctrl+V.")
+try:
+    open_yandex_disk(YANDEX_DISK_SHORTCUT)
+    logger.info("Запуск приложения Яндекс.Диск инициирован.")
+except OSError as e:
+    logger.warning("Архив готов и скопирован. Не удалось запустить Яндекс.Диск: %s", e)
+    message("Архив скопирован. Откройте приложение Яндекс.Диск вручную и нажмите Ctrl+V.")
 
 logger.info("=== Archive finished ===")
