@@ -197,10 +197,23 @@ def activate_window(names, timeout=3):
 
 
 def open_yandex_disk(shortcut):
-    """Запускает приложение Яндекс.Диск через ярлык, не открывая папку."""
+    """Запускает приложение без ShellExecute для .lnk, если EXE установлен."""
+    base = Path(os.environ.get("APPDATA", "")) / "Yandex" / "YandexDisk2"
+    candidates = []
+    for exe in base.glob("*/YandexDisk2.exe"):
+        try:
+            version = tuple(int(part) for part in exe.parent.name.split("."))
+        except ValueError:
+            continue
+        if exe.is_file():
+            candidates.append((version, exe))
+    if candidates:
+        exe = max(candidates)[1]
+        subprocess.Popen([str(exe), "-startmenu"], cwd=str(exe.parent))
+        return
     shortcut = Path(shortcut)
     if not shortcut.is_file() or shortcut.suffix.lower() != ".lnk":
-        raise FileNotFoundError(f"Ярлык Яндекс.Диска не найден: {shortcut}")
+        raise FileNotFoundError(f"Яндекс.Диск не найден: {shortcut}")
     os.startfile(str(shortcut))
 
 
