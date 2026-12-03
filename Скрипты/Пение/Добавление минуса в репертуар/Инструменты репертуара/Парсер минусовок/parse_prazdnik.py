@@ -1,6 +1,7 @@
 """Collect track metadata from agentstvo-prazdnik.com category pages."""
 import argparse
 import csv
+import json
 import re
 import time
 from email import policy
@@ -8,11 +9,12 @@ from email.parser import BytesParser
 from pathlib import Path
 from urllib.parse import urljoin, urlsplit
 from urllib.request import Request, urlopen
+from urllib.error import HTTPError
 from bs4 import BeautifulSoup
 
 HOST = 'agentstvo-prazdnik.com'
 DEFAULT = 'http://agentstvo-prazdnik.com/audio/tags/58/type/4/'
-HEADERS = ['Исполнитель', 'Название', 'Комментарии', 'Ссылка', 'Свойства', 'Примечание']
+HEADERS = ['Исполнитель', 'Название', 'Комментарии', 'Ссылка', 'Свойства', 'Примечание', 'Рейтинг', 'Голосов', 'Тематика и теги', 'Статус']
 
 
 def parse(html, url):
@@ -61,12 +63,145 @@ def download(url):
         return data
 
 
+
+def parse_detail(html):
+    soup = BeautifulSoup(html, 'html.parser')
+    heading = next((th for th in soup.select('th') if th.get_text(' ', strip=True).casefold() == 'тематика песни, теги'), None)
+    if heading is None:
+        raise ValueError('Блок тематики не найден')
+    links = heading.parent.select('a[href]')
+    tags = [a.get_text(' ', strip=True) for a in links if a.get_text(' ', strip=True)]
+    children = any(a.get_text(' ', strip=True).casefold() == 'дети' or
+                   re.fullmatch(r'/audio/tags/13/?', urlsplit(a['href']).path) for a in links)
+    votes, rating = parse_votes(soup.select_one('#votes'))
+    return children, tags, votes, rating
+
+
+def parse_votes(element):
+    value = element.get_text(' ', strip=True) if hasattr(element, 'get_text') else str(element or '')
+    match = re.search(r'Голосов\s*[:：]?\s*(\d+)(?:\s*\(\s*средний\s*[:：]?\s*(\d+(?:[.,]\d+)?)\s*\))?', value, re.I)
+    if not match:
+        return None, None
+    votes = int(match[1])
+    rating = float(match[2].replace(',', '.')) if match[2] else None
+    if rating is not None and not 0 <= rating <= 5:
+        return votes, None
+    return votes, rating
+
+
+class RatingBrowser:
+    """One reusable browser; never click stars, log in or bypass access restrictions."""
+    def __init__(self):
+        self.manager = self.browser = self.page = None
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        try:
+            if self.browser:
+                self.browser.close()
+        finally:
+            if self.manager:
+                self.manager.stop()
+
+    def get(self, url):
+        if self.page is None:
+            from playwright.sync_api import sync_playwright
+            self.manager = sync_playwright().start()
+            self.browser = self.manager.chromium.launch(headless=True)
+            self.page = self.browser.new_page()
+            self.page.route('**/*', lambda route: route.abort() if route.request.resource_type in ('image', 'media', 'font') else route.continue_())
+        response = self.page.goto(url, wait_until='domcontentloaded', timeout=30000)
+        if response is None or response.status >= 400 or urlsplit(self.page.url).hostname != HOST:
+            raise ValueError('Страница рейтинга недоступна')
+        self.page.wait_for_function(
+            r"""() => /Голосов\s*[:：]?\s*\d+/i.test(document.querySelector('#votes')?.textContent || '')""",
+            timeout=10000)
+        return parse_votes(self.page.locator('#votes').inner_text())
+
+
+def export_rows(path, rows):
+    temp = path.with_name(path.name + '.tmp')
+    with temp.open('w', encoding='utf-8-sig', newline='') as f:
+        writer = csv.writer(f, delimiter=';')
+        writer.writerow(HEADERS)
+        writer.writerows(tuple(("'" + x if isinstance(x, str) and x.startswith(('=', '+', '-', '@', '\t', '\r')) else x) for x in row) for row in rows)
+    temp.replace(path)
+
+
+def enrich(rows, args):
+    accepted, unchecked = [], []
+    excluded = 0
+    cache_path = args.output.with_name(args.output.stem + '_cache.json')
+    cache = {}
+    if cache_path.exists() and not args.refresh:
+        try:
+            cache = json.loads(cache_path.read_text(encoding='utf-8'))
+            if not isinstance(cache, dict):
+                cache = {}
+        except (OSError, ValueError):
+            cache = {}
+    def persist():
+        temp = cache_path.with_name(cache_path.name + '.tmp')
+        temp.write_text(json.dumps(cache, ensure_ascii=False), encoding='utf-8')
+        temp.replace(cache_path)
+    with RatingBrowser() as browser:
+        browser_failed = False
+        for i, row in enumerate(rows, 1):
+            url = row[3]
+            try:
+                if url in cache:
+                    children, tags, votes, rating = cache[url]
+                else:
+                    time.sleep(args.delay)
+                    children, tags, votes, rating = parse_detail(download(url))
+                    if not children and (votes is None or (votes > 0 and rating is None)) and not args.no_browser and not browser_failed:
+                        try:
+                            time.sleep(args.delay)
+                            votes, rating = browser.get(url)
+                        except ImportError:
+                            browser_failed = True
+                            print('Playwright не установлен: рейтинг доступен только из HTML.', flush=True)
+                        except Exception as exc:
+                            print(f'Рейтинг не получен: {exc}', flush=True)
+                            if browser.page is None:
+                                browser_failed = True
+                    if children or votes == 0 or (votes is not None and rating is not None):
+                        cache[url] = [children, tags, votes, rating]
+                        persist()
+                if children:
+                    excluded += 1
+                    status = 'Дети — исключено'
+                else:
+                    status = 'Проверено' if votes == 0 or (votes is not None and rating is not None) else 'Рейтинг не получен'
+                    accepted.append((*row, rating, votes, ', '.join(tags), status))
+            except Exception as exc:
+                status = 'Теги не проверены'
+                unchecked.append((*row, None, None, '', status))
+                print(f'Ошибка: {exc}', flush=True)
+                if isinstance(exc, HTTPError) and exc.code in (403, 429):
+                    # Stop rather than bypass a site's access or rate restrictions.
+                    unchecked.extend((*r, None, None, '', 'Не проверено: обход остановлен') for r in rows[i:])
+                    print('Сайт ограничил запросы. Обход остановлен.', flush=True)
+                    break
+            print(f'{i}/{len(rows)}: {row[0]} — {row[1]} | {status}', flush=True)
+    return accepted, unchecked, excluded
+
+
 def main():
     ap = argparse.ArgumentParser(description='Список минусовок по числу комментариев')
     ap.add_argument('url', nargs='?', default=DEFAULT)
     ap.add_argument('--saved', type=Path, nargs='+', help='Локальные HTML/MHTML, без сетевых запросов')
     ap.add_argument('--output', type=Path, default=Path('songs.csv'))
+    ap.add_argument('--list-only', action='store_true', help='Только каталог, без проверки тегов и рейтинга')
+    ap.add_argument('--no-browser', action='store_true', help='Без браузерной загрузки рейтинга')
+    ap.add_argument('--refresh', action='store_true', help='Не использовать ранее сохранённые результаты проверки')
+    ap.add_argument('--delay', type=float, default=1.5, help='Пауза между запросами, минимум 1.5 сек.')
     args = ap.parse_args()
+    if args.delay < 1.5:
+        ap.error('Пауза должна быть не менее 1.5 секунды')
+    args.output.parent.mkdir(parents=True, exist_ok=True)
     records = {}
     def collect(data, url):
         rows, pages = parse(data, url)
@@ -87,15 +222,21 @@ def main():
         count, pages = collect(download(base+'1'), base+'1')
         print(f'1/{pages}: {count} треков', flush=True)
         for page in range(2, pages+1):
-            time.sleep(1.5)
+            time.sleep(args.delay)
             count, _ = collect(download(base+str(page)), base+str(page))
             print(f'{page}/{pages}: {count} треков', flush=True)
     rows = sorted(records.values(), key=lambda r: (-r[2], r[0].casefold(), r[1].casefold()))
-    with args.output.open('w', encoding='utf-8-sig', newline='') as f:
-        writer = csv.writer(f, delimiter=';')
-        writer.writerow(HEADERS)
-        writer.writerows(tuple(('\''+x if isinstance(x,str) and x.startswith(('=','+','-','@','\t','\r')) else x) for x in r) for r in rows)
-    print(f'Сохранено {len(rows)} треков: {args.output.resolve()}')
+    if args.saved or args.list_only:
+        accepted = [(*row, None, None, '', 'Теги не проверены') for row in rows]
+        unchecked, excluded = [], 0
+    else:
+        accepted, unchecked, excluded = enrich(rows, args)
+    export_rows(args.output, accepted)
+    if not args.saved and not args.list_only:
+        export_rows(args.output.with_name(args.output.stem + '_unchecked.csv'), unchecked)
+    print(f'Сохранено {len(accepted)} треков: {args.output.resolve()}')
+    print(f'Исключено по тегу «Дети»: {excluded}. Не проверено: {len(unchecked)}.')
+
 
 
 if __name__ == '__main__':
