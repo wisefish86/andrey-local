@@ -1,0 +1,6 @@
+.venv/
+.browsers/
+__pycache__/
+*.csv
+*_cache.json
+*.tmp
