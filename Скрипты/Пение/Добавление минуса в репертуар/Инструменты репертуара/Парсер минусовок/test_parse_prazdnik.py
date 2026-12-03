@@ -1,4 +1,6 @@
 import unittest
+from unittest.mock import patch
+from category_input import category_base, ask_category
 from parse_prazdnik import parse_detail, parse_votes
 
 
@@ -19,6 +21,26 @@ class DetailTests(unittest.TestCase):
         self.assertEqual(parse_votes('Голосов 0'), (0, None))
         self.assertEqual(parse_votes('Голосов 7 (средний 4,86)'), (7, 4.86))
         self.assertEqual(parse_votes('Загрузка'), (None, None))
+
+
+
+class CategoryTests(unittest.TestCase):
+    def test_pagination(self):
+        for suffix in ('', '/', '/4', '/22/'):
+            self.assertEqual(category_base('http://agentstvo-prazdnik.com/audio/tags/58/type/4'+suffix),
+                             'http://agentstvo-prazdnik.com/audio/tags/58/type/4/')
+    def test_other_category(self):
+        self.assertEqual(category_base('https://agentstvo-prazdnik.com/audio/tags/12/3'),
+                         'https://agentstvo-prazdnik.com/audio/tags/12/')
+    def test_reject_other_site(self):
+        with self.assertRaises(ValueError):
+            category_base('https://example.com/audio/tags/58/type/4/4')
+    def test_prompt(self):
+        with patch('builtins.input', side_effect=['bad', 'http://agentstvo-prazdnik.com/audio/tags/58/type/4/4']):
+            self.assertEqual(ask_category(), 'http://agentstvo-prazdnik.com/audio/tags/58/type/4/4')
+    def test_cancel(self):
+        with patch('builtins.input', return_value=''):
+            self.assertIsNone(ask_category())
 
 
 if __name__ == '__main__':

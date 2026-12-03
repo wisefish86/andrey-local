@@ -3,6 +3,7 @@ import os
 import subprocess
 import sys
 from pathlib import Path
+from category_input import ask_category
 
 ROOT = Path(__file__).resolve().parent
 ENV = ROOT / ".venv"
@@ -20,6 +21,13 @@ def check(*args):
 
 
 def main():
+    arguments = sys.argv[1:]
+    if not arguments:
+        url = ask_category()
+        if not url:
+            print('Запуск отменён.')
+            return
+        arguments = [url]
     if not PYTHON.is_file():
         print("Creating local Python environment...", flush=True)
         run(sys.executable, "-m", "venv", ENV)
@@ -46,7 +54,7 @@ def main():
             print("Preparing Chromium for Playwright...", flush=True)
             run(PYTHON, "-m", "playwright", "install", "chromium")
             run(PYTHON, "-c", probe)
-    run(PYTHON, ROOT / "parse_prazdnik.py", *sys.argv[1:])
+    run(PYTHON, ROOT / "parse_prazdnik.py", *arguments)
 
 
 if __name__ == "__main__":

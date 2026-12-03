@@ -11,6 +11,7 @@ from urllib.parse import urljoin, urlsplit
 from urllib.request import Request, urlopen
 from urllib.error import HTTPError
 from bs4 import BeautifulSoup
+from category_input import category_base, ask_category
 
 HOST = 'agentstvo-prazdnik.com'
 DEFAULT = 'http://agentstvo-prazdnik.com/audio/tags/58/type/4/'
@@ -191,7 +192,7 @@ def enrich(rows, args):
 
 def main():
     ap = argparse.ArgumentParser(description='Список минусовок по числу комментариев')
-    ap.add_argument('url', nargs='?', default=DEFAULT)
+    ap.add_argument('url', nargs='?', help='Ссылка на категорию; если не указана, будет запрошена')
     ap.add_argument('--saved', type=Path, nargs='+', help='Локальные HTML/MHTML, без сетевых запросов')
     ap.add_argument('--output', type=Path, default=Path('songs.csv'))
     ap.add_argument('--list-only', action='store_true', help='Только каталог, без проверки тегов и рейтинга')
@@ -214,11 +215,14 @@ def main():
             count, pages = collect(data, url)
             print(f'{path.name}: {count} треков; страниц в каталоге: {pages}')
     else:
-        u = urlsplit(args.url)
-        match = re.fullmatch(r'(/audio/tags/\d+(?:/type/\d+)?)(?:/\d+)?/?', u.path)
-        if u.scheme not in ('http', 'https') or u.netloc != HOST or not match or u.query or u.fragment:
-            ap.error('Нужна ссылка на категорию agentstvo-prazdnik.com/audio/tags/...')
-        base = f'{u.scheme}://{HOST}{match[1]}/'
+        url = args.url or ask_category()
+        if not url:
+            print('Запуск отменён.')
+            return
+        try:
+            base = category_base(url)
+        except ValueError as exc:
+            ap.error(str(exc))
         count, pages = collect(download(base+'1'), base+'1')
         print(f'1/{pages}: {count} треков', flush=True)
         for page in range(2, pages+1):
