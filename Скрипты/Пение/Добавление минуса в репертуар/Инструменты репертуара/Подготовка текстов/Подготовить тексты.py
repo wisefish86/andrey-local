@@ -1,0 +1,245 @@
+"""Archive original lyrics and generate managed TXT/LRC sidecars; MP3 read-only."""
+from __future__ import annotations
+import argparse
+import hashlib
+import json
+import os
+import re
+import sys
+import tempfile
+from collections import Counter
+from datetime import datetime
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE.parents[2]))
+from _common.id3_io import load_tags
+
+CONFIG = HERE.parent / "Распределение минусов" / "config.json"
+DATA = HERE / "data"
+STAMP = re.compile(r"\[(\d+):([0-5]?\d)(?:[.:](\d{1,3}))?\]")
+META = re.compile(r"^\s*\[(?:ar|al|ti|au|by|offset|re|ve|length):.*\]\s*$", re.I)
+EXT = {".txt", ".lrc"}
+
+def digest(data):
+    return hashlib.sha256(data).hexdigest()
+
+def linked(p):
+    return p.is_symlink() or getattr(p, "is_junction", lambda: False)()
+
+def safe(root, rel):
+    p = root / rel
+    if not p.resolve().is_relative_to(root) or any(linked(q) for q in (p, *p.parents) if q != root and root in q.parents):
+        raise ValueError(f"Небезопасный путь: {p}")
+    return p
+
+def tidy(s):
+    return s.replace("\r\n", "\n").replace("\r", "\n").strip()
+
+def plain(s):
+    return tidy("\n".join(STAMP.sub("", line).strip() for line in tidy(s).split("\n") if not META.match(line)))
+
+def timed(s):
+    return any(STAMP.match(line.lstrip()) for line in s.splitlines())
+
+def choose(values):
+    unique = list(dict.fromkeys(tidy(v) for v in values if plain(v)))
+    if len(unique) > 1:
+        raise ValueError("Несколько разных текстов одного приоритета")
+    return unique[0] if unique else ""
+
+def sylt_text(frame):
+    if frame.format != 2 or frame.type != 1:
+        raise ValueError("SYLT не в миллисекундах или не является лирикой")
+    lines = []
+    for value, ms in sorted(frame.text, key=lambda x: x[1]):
+        m, rest = divmod(ms, 60000)
+        s, milli = divmod(rest, 1000)
+        lines.append(f"[{m:02d}:{s:02d}.{milli:03d}]{value.strip()}")
+    return "\n".join(lines)
+
+def embedded(tags):
+    sylt = choose([sylt_text(f) for f in tags.getall("SYLT") if f.text and f.type == 1])
+    if sylt:
+        return sylt, "SYLT"
+    texts = [str(f.text) for f in tags.getall("USLT")]
+    lrc = choose([s for s in texts if timed(s)])
+    if lrc:
+        return lrc, "USLT/LRC"
+    return choose([s for s in texts if not timed(s)]), "USLT"
+
+def decode(p):
+    b = p.read_bytes()
+    if b.startswith((b"\xff\xfe", b"\xfe\xff")):
+        return b.decode("utf-16")
+    try:
+        return b.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        return b.decode("cp1251")
+
+def archive_text(mp3, files):
+    exact = [p for p in files if p.stem.casefold() == mp3.stem.casefold()]
+    selected = exact or files
+    # Without exact match, multiple source names may represent different arrangements.
+    if not exact and len({p.stem.casefold() for p in selected}) > 1:
+        raise ValueError("Несколько архивных текстов без точного совпадения имени")
+    texts = [decode(p) for p in selected]
+    synced = choose([s for s in texts if timed(s)])
+    return synced or choose(texts)
+
+def atomic(p, data):
+    p.parent.mkdir(parents=True, exist_ok=True)
+    fd, name = tempfile.mkstemp(dir=p.parent, prefix=".lyrics-")
+    try:
+        with os.fdopen(fd, "wb") as stream:
+            stream.write(data)
+        os.replace(name, p)
+    finally:
+        if os.path.exists(name):
+            os.unlink(name)
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("mode", choices=["archive", "update"])
+    parser.add_argument("--apply", action="store_true")
+    parser.add_argument("--source", type=Path)
+    args = parser.parse_args()
+    cfg = json.loads(CONFIG.read_text(encoding="utf-8-sig"))
+    root = (args.source or Path(cfg["source_root"])).resolve()
+    if not root.is_dir():
+        parser.error("Репертуар не найден")
+    marker = cfg["filename_marker"]
+    excluded = {x.casefold() for x in cfg["excluded_folders"]} | {"txt"}
+    statefile = DATA / "manifests" / (digest(str(root).casefold().encode())[:24] + ".json")
+    state = json.loads(statefile.read_text(encoding="utf-8")) if statefile.exists() else {"root": str(root), "files": {}}
+    if state["root"] != str(root):
+        raise RuntimeError("Реестр относится к другому репертуару")
+    managed = state["files"]
+    actions, issues, missing = [], [], []
+    desired = {}
+    seen_mp3 = set()
+    def rel(p):
+        return p.relative_to(root).as_posix()
+    def note(p, msg):
+        issues.append({"file": rel(p), "reason": str(msg)})
+    def walk_error(exc):
+        raise exc
+    for current, dirs, names in os.walk(root, followlinks=False, onerror=walk_error):
+        folder = Path(current)
+        dirs[:] = [n for n in dirs if n.casefold() not in excluded and not linked(folder / n)]
+        if folder == root:
+            continue
+        paths = [folder / n for n in names if not linked(folder / n) and (folder / n).is_file()]
+        mp3s = [p for p in paths if p.suffix.lower() == ".mp3" and marker in p.name]
+        if not mp3s:
+            continue
+        archivedir = folder / "TXT"
+        try:
+            safe(root, rel(archivedir))
+            originals = [p for p in paths if p.suffix.lower() in EXT and rel(p) not in managed]
+            if args.mode == "archive":
+                for p in originals:
+                    dest = archivedir / p.name
+                    i = 2
+                    reserved = {a["dest"].casefold() for a in actions}
+                    while dest.exists() or linked(dest) or rel(dest).casefold() in reserved:
+                        dest = archivedir / f"{p.stem} ({i}){p.suffix}"
+                        i += 1
+                    actions.append({"action":"archive","file":rel(p),"dest":rel(dest),"sha":digest(p.read_bytes())})
+                continue
+            if originals:
+                note(folder, "Есть неархивированные TXT/LRC: сначала архивирование")
+                continue
+            archived = [p for p in archivedir.iterdir() if p.is_file() and not linked(p) and p.suffix.lower() in EXT] if archivedir.is_dir() else []
+            for mp3 in mp3s:
+                seen_mp3.add(rel(mp3))
+                try:
+                    lyric, source = embedded(load_tags(mp3))
+                    if not lyric:
+                        lyric, source = archive_text(mp3, archived), "archive"
+                    if not plain(lyric):
+                        missing.append(rel(mp3))
+                        continue
+                    for ext, value in ((".txt", plain(lyric)), (".lrc", tidy(lyric))):
+                        dest = mp3.with_suffix(ext)
+                        key = rel(dest)
+                        safe(root, key)
+                        data = (value + "\n").encode("utf-8")
+                        if key in desired:
+                            raise ValueError("Коллизия имени")
+                        desired[key] = (data, rel(mp3), source)
+                except Exception as exc:
+                    note(mp3, exc)
+        except Exception as exc:
+            note(folder, exc)
+    if args.mode == "update":
+        if not seen_mp3:
+            issues.append({"reason":"Не найдено минусовок; очистка запрещена"})
+        for key, (data, mp3, source) in desired.items():
+            dest = safe(root, key)
+            newsha = digest(data)
+            oldsha = digest(dest.read_bytes()) if dest.is_file() else None
+            if dest.exists() and (key not in managed or oldsha != managed[key]["sha"]):
+                note(dest, "Чужой или вручную изменённый файл; не перезаписываем")
+                continue
+            actions.append({"action":"keep" if oldsha == newsha else "write","file":key,"sha":newsha,"oldsha":oldsha,"mp3":mp3,"source":source})
+        # Remove stale output only when its associated MP3 is gone, never on a failed lyrics read.
+        for key, record in managed.items():
+            if key in desired or safe(root, record["mp3"]).exists():
+                continue
+            p = safe(root, key)
+            if p.exists() and digest(p.read_bytes()) != record["sha"]:
+                note(p, "Старый текст изменён вручную; не удаляем")
+                continue
+            actions.append({"action":"delete","file":key,"sha":record["sha"]})
+    report = {"mode":args.mode,"apply":args.apply,"root":str(root),"actions":actions,"issues":issues,"missing":missing}
+    reportfile = DATA / "reports" / (datetime.now().strftime("%Y%m%d_%H%M%S_%f") + ".json")
+    def save_report():
+        atomic(reportfile, json.dumps(report, ensure_ascii=False, indent=2).encode("utf-8"))
+    save_report()
+    if args.apply and not issues:
+        try:
+            for a in actions:
+                p = safe(root, a["file"])
+                kind = a["action"]
+                if kind == "archive":
+                    dest = safe(root, a["dest"])
+                    if dest.exists() or digest(p.read_bytes()) != a["sha"]:
+                        raise RuntimeError("Файл изменился после планирования")
+                    dest.parent.mkdir(parents=True, exist_ok=True)
+                    # Exclusive copy first; original removed only after verification.
+                    with dest.open("xb") as f:
+                        f.write(p.read_bytes())
+                    if digest(dest.read_bytes()) != a["sha"] or digest(p.read_bytes()) != a["sha"]:
+                        raise RuntimeError("Контрольная сумма архива не совпала")
+                    p.unlink()
+                elif kind in {"write","keep"}:
+                    current = digest(p.read_bytes()) if p.is_file() else None
+                    if current != a["oldsha"]:
+                        raise RuntimeError("Файл изменился после планирования")
+                    if kind == "write":
+                        atomic(p, desired[a["file"]][0])
+                    managed[a["file"]] = {"sha":a["sha"],"mp3":a["mp3"]}
+                    atomic(statefile, json.dumps(state, ensure_ascii=False, indent=2).encode("utf-8"))
+                elif kind == "delete":
+                    if p.exists():
+                        if digest(p.read_bytes()) != a["sha"]:
+                            raise RuntimeError("Старый текст изменился")
+                        p.unlink()
+                    managed.pop(a["file"], None)
+                    atomic(statefile, json.dumps(state, ensure_ascii=False, indent=2).encode("utf-8"))
+            report["completed"] = True
+        except Exception as exc:
+            issues.append({"reason":str(exc)})
+        save_report()
+    print("Режим:", args.mode, "ВЫПОЛНЕНИЕ" if args.apply else "ПРЕДПРОСМОТР")
+    print("Действия:", dict(Counter(a["action"] for a in actions)))
+    print("Без текста:", len(missing))
+    print("Ошибок:", len(issues))
+    for item in issues[:20]:
+        print(item)
+    print("Отчёт:", reportfile)
+    return int(bool(issues))
+
+if __name__ == "__main__":
+    sys.exit(main())
