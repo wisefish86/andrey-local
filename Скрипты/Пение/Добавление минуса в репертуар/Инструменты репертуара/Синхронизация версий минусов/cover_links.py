@@ -1,13 +1,10 @@
+"""Compatibility entry point; implementation lives in maintenance/modules."""
+import sys
 from pathlib import Path
-import json
-
-PATH = Path(__file__).with_name("data") / "cover_decisions.json"
-
-def read_links():
-    return json.loads(PATH.read_text(encoding="utf-8")) if PATH.exists() else {}
-
-def write_links(data):
-    PATH.parent.mkdir(parents=True, exist_ok=True)
-    temp = PATH.with_suffix(".tmp")
-    temp.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
-    temp.replace(PATH)
+import runpy
+MODULES = Path(__file__).resolve().parents[1] / "Обслуживание репертуара" / "modules"
+sys.path.insert(0, str(MODULES))
+if __name__ == "__main__":
+    runpy.run_path(str(MODULES / "cover_links.py"), run_name="__main__")
+else:
+    globals().update({k:v for k,v in runpy.run_path(str(MODULES / "cover_links.py")).items() if not k.startswith("__")})

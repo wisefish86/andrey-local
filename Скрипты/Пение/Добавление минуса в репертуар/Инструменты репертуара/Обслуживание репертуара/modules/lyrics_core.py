@@ -1,0 +1,138 @@
+from __future__ import annotations
+import re
+from dataclasses import dataclass, field
+from pathlib import Path
+from mutagen.id3 import ID3, ID3NoHeaderError, SYLT, USLT
+
+DEFAULT_ROOT = r"D:\YandexDisk\Проекты\Пение\Минусы\1. Основной репертуар"
+MARK = "֎"
+LRC_RE = re.compile(r"^\s*\[(\d+):(\d{1,2})(?:[.:](\d{1,3}))?]\s*(.*)$")
+
+
+@dataclass
+class Entry:
+    path: Path
+    status: str
+    detail: str = ""
+    sylt_frames: list = field(default_factory=list)
+    uslt_frames: list = field(default_factory=list)
+    sylt_lines: list[tuple[int, str]] | None = None
+    uslt_lines: list[tuple[int, str]] | None = None
+
+
+def normalized(lines):
+    return [(int(ms), text.replace("\r", "").strip()) for ms, text in lines]
+
+
+def sylt_lines(frame: SYLT):
+    return normalized([(stamp, text) for text, stamp in frame.text])
+
+
+def parse_lrc(text: str):
+    result, bad_nonempty = [], False
+    for raw in text.replace("\r", "").split("\n"):
+        if not raw.strip():
+            continue
+        m = LRC_RE.match(raw)
+        if not m:
+            bad_nonempty = True
+            continue
+        minute, second, fraction, lyric = m.groups()
+        if int(second) > 59:
+            bad_nonempty = True
+            continue
+        if fraction is None:
+            millis = 0
+        elif len(fraction) == 1:
+            millis = int(fraction) * 100
+        elif len(fraction) == 2:
+            millis = int(fraction) * 10
+        else:
+            millis = int(fraction)
+        result.append((int(minute) * 60000 + int(second) * 1000 + millis, lyric.strip()))
+    return normalized(result) if result and not bad_nonempty else None
+
+
+def has_lrc_timestamps(text: str):
+    """Есть ли хотя бы одна поддерживаемая временная метка в квадратных скобках."""
+    for raw in text.replace("\r", "").split("\n"):
+        m = LRC_RE.match(raw)
+        if m and int(m.group(2)) <= 59:
+            return True
+    return False
+
+
+def has_duplicate_empty_zero(lines):
+    """Две и более пустые метки [00:00.000] считаются ошибочной заглушкой."""
+    return bool(lines) and sum(1 for ms, text in lines if ms == 0 and not text.strip()) >= 2
+
+
+def to_lrc(lines):
+    out = []
+    for ms, text in lines:
+        minute, rest = divmod(int(ms), 60000)
+        second, milli = divmod(rest, 1000)
+        out.append(f"[{minute:02d}:{second:02d}.{milli:03d}]{text}")
+    return "\n".join(out)
+
+
+def unique_nonempty(values):
+    unique = []
+    for value in values:
+        if value and value not in unique:
+            unique.append(value)
+    return unique
+
+
+def inspect_file(path: Path):
+    try:
+        tags = ID3(path)
+    except ID3NoHeaderError:
+        return Entry(path, "Нет SYLT", "В файле нет ID3")
+    sylts = tags.getall("SYLT")
+    uslts = [x for x in tags.getall("USLT") if x.text.strip()]
+    if not sylts:
+        timed_uslts = [x for x in uslts if has_lrc_timestamps(x.text)]
+        if not timed_uslts:
+            detail = "Обычная лирика без таймкодов — это нормально" if uslts else "Лирики нет"
+            return Entry(path, "Нет SYLT", detail, sylts, uslts)
+        parsed = unique_nonempty([parse_lrc(x.text) for x in timed_uslts])
+        invalid = any(parse_lrc(x.text) is None for x in timed_uslts)
+        if any(has_duplicate_empty_zero(parse_lrc(x.text)) for x in timed_uslts):
+            shown = parsed[0] if len(parsed) == 1 else None
+            return Entry(path, "Конфликт", "USLT содержит повторяющуюся пустую метку [00:00.000]", sylts, uslts, None, shown)
+        if invalid or len(parsed) != 1:
+            return Entry(path, "Конфликт", "В USLT есть таймкоды, но LRC неоднозначен или содержит ошибки; SYLT отсутствует", sylts, uslts)
+        return Entry(path, "Совпадает", "Валидная синхронная лирика в USLT", sylts, uslts, None, parsed[0])
+
+    s_values = unique_nonempty([sylt_lines(x) for x in sylts if x.text])
+    u_values = unique_nonempty([parse_lrc(x.text) for x in uslts])
+    invalid_uslt = any(parse_lrc(x.text) is None for x in uslts)
+    bad_sylt_zero = any(has_duplicate_empty_zero(sylt_lines(x)) for x in sylts if x.text)
+    bad_uslt_zero = any(has_duplicate_empty_zero(parse_lrc(x.text)) for x in uslts)
+    if bad_sylt_zero or bad_uslt_zero:
+        sides = " и ".join(name for name, bad in (("SYLT", bad_sylt_zero), ("USLT", bad_uslt_zero)) if bad)
+        return Entry(
+            path, "Конфликт", f"{sides} содержит повторяющуюся пустую метку [00:00.000]",
+            sylts, uslts,
+            s_values[0] if len(s_values) == 1 else None,
+            u_values[0] if len(u_values) == 1 else None,
+        )
+    if len(s_values) != 1:
+        return Entry(path, "Конфликт", "Несколько разных или пустых SYLT", sylts, uslts)
+    s = s_values[0]
+    if not uslts:
+        return Entry(path, "Без USLT", "Можно исправить автоматически", sylts, uslts, s, None)
+    if invalid_uslt:
+        return Entry(path, "Конфликт", "USLT не является валидным LRC", sylts, uslts, s, None)
+    if len(u_values) != 1:
+        return Entry(path, "Конфликт", "Несколько разных USLT", sylts, uslts, s, None)
+    u = u_values[0]
+    if s == u:
+        return Entry(path, "Совпадает", sylt_frames=sylts, uslt_frames=uslts, sylt_lines=s, uslt_lines=u)
+    text_diff = [x[1] for x in s] != [x[1] for x in u]
+    time_diff = [x[0] for x in s] != [x[0] for x in u]
+    kinds = " и ".join(x for x, yes in (("текст", text_diff), ("тайминг", time_diff)) if yes)
+    return Entry(path, "Конфликт", f"Различается: {kinds}", sylts, uslts, s, u)
+
+

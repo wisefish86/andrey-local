@@ -1,0 +1,140 @@
+"""Sequential repertoire maintenance; one report and one instance."""
+from __future__ import annotations
+import argparse
+from datetime import datetime
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import time
+from contextlib import contextmanager
+
+HERE = Path(__file__).resolve().parent
+MODULES = HERE / "modules"
+sys.path.insert(0,str(MODULES))
+from html_report import render_report
+from update_lyrics import open_chrome, atomic
+CONFIG = HERE.parent / "Распределение минусов" / "config.json"
+DATA = HERE / "data"
+
+@contextmanager
+def lock():
+    DATA.mkdir(parents=True,exist_ok=True)
+    with (DATA/"maintenance.lock").open("a+b") as f:
+        if os.name == "nt":
+            import msvcrt
+            f.seek(0)
+            if not f.read(1):
+                f.write(b"0"); f.flush()
+            f.seek(0)
+            msvcrt.locking(f.fileno(),msvcrt.LK_NBLCK,1)
+        else:
+            import fcntl
+            fcntl.flock(f,fcntl.LOCK_EX|fcntl.LOCK_NB)
+        yield
+
+def main():
+    parser=argparse.ArgumentParser()
+    parser.add_argument("--apply",action="store_true")
+    parser.add_argument("--open-report",action="store_true")
+    args=parser.parse_args()
+    with lock():
+        return run(args)
+
+def run(args):
+    cfg=json.loads(CONFIG.read_text(encoding="utf-8-sig"))
+    root=Path(cfg["source_root"]).resolve()
+    run_dir=DATA/"runs"/datetime.now().strftime("%Y%m%d_%H%M%S_%f")
+    run_dir.mkdir(parents=True)
+    report={"root":str(root),"apply":args.apply,"mode":"pipeline","issues":[],"warnings":[],
+            "missing":[],"stages":[],"planned_counts":{},"completed_counts":{}}
+    def add(key, stage, reason, file=""):
+        report[key].append({"stage":stage,"file":file,"reason":str(reason)})
+    def rel(value):
+        try:
+            p=Path(value)
+            if p.is_absolute():
+                return p.resolve().relative_to(root).as_posix()
+            return p.as_posix()
+        except (ValueError,OSError):
+            return ""
+    def run_step(name, script, flags, kind, write=False):
+        print("\n===",name,"===",flush=True)
+        dest=run_dir/(kind+".json")
+        t=time.monotonic()
+        command=[sys.executable,str(MODULES/script),*flags,"--report-file",str(dest)]
+        if args.apply and write:
+            command.append("--apply")
+        result=subprocess.run(command,cwd=MODULES)
+        stage={"name":name,"exit_code":result.returncode,"seconds":round(time.monotonic()-t,1),"report":dest.name}
+        report["stages"].append(stage)
+        if not dest.is_file():
+            add("issues",name,"Модуль не сформировал отчёт; дальнейшие зависимые операции остановлены")
+            stage["status"]="failed"
+            return False
+        try:
+            data=json.loads(dest.read_text(encoding="utf-8"))
+            before=len(report["issues"])
+            warn_before=len(report["warnings"])
+            if kind=="versions":
+                for item in data.get("plan",[]):
+                    if item.get("status")=="review":
+                        add("warnings",name,item.get("question","Нужен выбор версии"),rel(item.get("folder","")))
+                    elif item.get("status")=="error":
+                        add("issues",name,item.get("error","Ошибка версии"),rel(item.get("folder","")))
+                for item in data.get("errors",[]):
+                    add("issues",name,item)
+                stage["summary"]={"Папок":data.get("folders",0),"Изменений по плану":data.get("pending_files",0),"Записано":data.get("written_files",0)}
+            elif kind in {"audit","lyrics"}:
+                for key in ("issues","warnings"):
+                    report[key].extend({**item,"stage":name} for item in data.get(key,[]))
+                report["missing"].extend(data.get("missing",[]))
+                stage["summary"]=data.get("planned_counts",{"Проверено MP3":data.get("checked",0)})
+                stage["completed_counts"]=data.get("completed_counts",{})
+            elif kind=="phone":
+                for item in data.get("errors",[]):
+                    add("issues",name,item)
+                stage["summary"]=data.get("actions",{})
+            if result.returncode and len(report["issues"])==before:
+                add("issues",name,"Ненулевой код завершения: "+str(result.returncode))
+            stage["status"]="partial" if len(report["issues"])>before or result.returncode else ("review" if len(report["warnings"])>warn_before else "ok")
+            print("Этап завершён:",stage["status"],flush=True)
+            return result.returncode==0
+        except Exception as exc:
+            add("issues",name,"Ошибка чтения отчёта: "+str(exc))
+            stage["status"]="failed"
+            return False
+    appcfg=json.loads((HERE.parents[1]/"config.json").read_text(encoding="utf-8-sig"))
+    if not root.is_dir() or root!=Path(appcfg["paths"]["library_root"]).resolve():
+        add("issues","Предварительная проверка","Корень недоступен или отличается в двух конфигурациях")
+    else:
+        version_ok=run_step("Синхронизация версий","sync_versions.py",["--root",str(root),"--safe-only"],"versions",True)
+        audit_ok=run_step("Встроенная лирика","check_lyrics.py",["--source",str(root),"--config",str(CONFIG)],"audit")
+        lyrics_ok=run_step("Организация файлов и LRC","update_lyrics.py",["--source",str(root),"--no-html"],"lyrics",True)
+        # Preview can inspect the current phone plan independently; apply only
+        # after all source stages succeed. Warnings are not fatal.
+        if not args.apply or (version_ok and audit_ok and lyrics_ok):
+            run_step("Распределение для телефона","distribute_phone.py",["--config",str(CONFIG)],"phone",True)
+        else:
+            report["stages"].append({"name":"Распределение для телефона","status":"skipped","summary":{"Причина":"Ошибки исходного репертуара; копии не изменены"}})
+    report["completed"]=not report["issues"]
+    j=run_dir/"report.json"
+    h=run_dir/"report.html"
+    atomic(j,json.dumps(report,ensure_ascii=False,indent=2).encode("utf-8"))
+    atomic(h,render_report(report,j).encode("utf-8"))
+    print("\nОбщий HTML-отчёт:",h)
+    if args.open_report:
+        try:
+            if not open_chrome(h):
+                print("Chrome не найден")
+        except OSError as exc:
+            print("Не удалось открыть Chrome:",exc)
+    return int(bool(report["issues"]))
+
+if __name__=="__main__":
+    try:
+        raise SystemExit(main())
+    except (OSError,ValueError,KeyError) as exc:
+        print("Обслуживание не запущено:",exc,file=sys.stderr)
+        raise SystemExit(1)
