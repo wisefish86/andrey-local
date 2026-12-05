@@ -17,6 +17,7 @@ from _common.id3_io import load_tags
 
 CONFIG = HERE.parent / "Распределение минусов" / "config.json"
 DATA = HERE / "data"
+LEGACY_DATA = HERE.parent / "Подготовка текстов" / "data"
 STAMP = re.compile(r"\[(\d+):([0-5]?\d)(?:[.:](\d{1,3}))?\]")
 META = re.compile(r"^\s*\[(?:ar|al|ti|au|by|offset|re|ve|length):.*\]\s*$", re.I)
 EXT = {".txt", ".lrc"}
@@ -120,7 +121,7 @@ def atomic(p, data):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("mode", choices=["archive", "update"])
+    parser.add_argument("mode", nargs="?", default="all", choices=["archive", "update", "all"])
     parser.add_argument("--apply", action="store_true")
     parser.add_argument("--source", type=Path)
     args = parser.parse_args()
@@ -132,7 +133,11 @@ def main():
     excluded = {x.casefold() for x in cfg["excluded_folders"]} | {"txt", "+", BACKUP_DIR.casefold()}
     legacy_dirs = set()
     statefile = DATA / "manifests" / (digest(str(root).casefold().encode())[:24] + ".json")
-    state = json.loads(statefile.read_text(encoding="utf-8")) if statefile.exists() else {"root": str(root), "files": {}}
+    legacy_state = LEGACY_DATA / "manifests" / statefile.name
+    state_source = statefile if statefile.exists() else legacy_state
+    state = json.loads(state_source.read_text(encoding="utf-8")) if state_source.exists() else {"root": str(root), "files": {}}
+    if state_source == legacy_state and legacy_state.exists() and args.apply:
+        atomic(statefile, json.dumps(state, ensure_ascii=False, indent=2).encode("utf-8"))
     if state["root"] != str(root):
         raise RuntimeError("Реестр относится к другому репертуару")
     managed = state["files"]
@@ -165,7 +170,9 @@ def main():
             sidecars = {mp3.with_suffix(".lrc").name.casefold() for mp3 in mp3s}
             originals = [p for p in paths if p.suffix.lower() in EXT and rel(p) not in managed
                          and p.name.casefold() not in sidecars]
-            if args.mode == "archive":
+            virtual = {}
+            moved_sources = set()
+            if args.mode in {"archive", "all"}:
                 # Migrate legacy archive and loose pluses without overwriting anything.
                 legacy = []
                 if archivedir.is_dir():
@@ -197,50 +204,56 @@ def main():
                         continue
                     reserved.add(rel(dest).casefold())
                     actions.append({"action":"archive","file":rel(p),"dest":rel(dest),"sha":digest(p.read_bytes())})
-                continue
-            if originals:
+                    virtual[dest] = p
+                    moved_sources.add(p)
+                if args.mode == "archive":
+                    continue
+            if any(p not in moved_sources for p in originals):
                 warnings.append({"file": rel(folder), "reason": "Есть исходные тексты рядом с минусовками; запустите архивирование для переноса в +"})
             archived = []
-            pluses = []
+            groups = {}
             if archivedir.is_dir():
-                archived.extend(p for p in archivedir.iterdir() if p.is_file() and not linked(p) and p.suffix.lower() == ".txt")
+                archived.extend(p for p in archivedir.iterdir() if p not in moved_sources and p.is_file() and not linked(p) and p.suffix.lower() == ".txt")
             if plusdir.is_dir():
                 for pc, pd, pn in os.walk(plusdir, followlinks=False, onerror=walk_error):
                     pf = Path(pc)
                     pd[:] = [n for n in pd if n.casefold() not in excluded and not linked(pf / n)]
-                    local = [pf / n for n in pn if not linked(pf / n) and (pf / n).is_file()]
-                    texts = [p for p in local if p.suffix.lower() in EXT
-                             and not (p.suffix.lower() == ".lrc" and p.stem.casefold() in {"txt", "лирика бэкап", "лирика — бэкап"})]
-                    audio = [p for p in local if p.suffix.lower() == ".mp3" and marker not in p.name]
-                    archived.extend(texts)
-                    pluses.extend(audio)
-                    if not audio and not texts:
+                    groups[pf] = {pf / n: pf / n for n in pn if pf / n not in moved_sources
+                                  and not linked(pf / n) and (pf / n).is_file()}
+            for dest, origin in virtual.items():
+                if any(x.casefold() in excluded for x in dest.relative_to(plusdir).parts[:-1]):
+                    continue
+                groups.setdefault(dest.parent, {})[dest] = origin
+            for pf, local in groups.items():
+                texts = [q for q in local if q.suffix.lower() in EXT
+                         and not (q.suffix.lower() == ".lrc" and q.stem.casefold() in {"txt", "лирика бэкап", "лирика — бэкап"})]
+                audio = [q for q in local if q.suffix.lower() == ".mp3" and marker not in q.name]
+                archived.extend(local[q] for q in texts)
+                if not audio and not texts:
+                    continue
+                if len(audio) != 1 or len(texts) != 1:
+                    warnings.append({"file":rel(pf),"reason":"Требуется ручной разбор: нужна ровно одна плюсовка и один текст","pluses":[q.name for q in audio],"texts":[q.name for q in texts]})
+                    continue
+                try:
+                    song, original = audio[0], texts[0]
+                    dest = safe(root, rel(song.with_suffix(".lrc")))
+                    if dest == original:
                         continue
-                    if len(audio) != 1 or len(texts) != 1:
-                        warnings.append({"file":rel(pf),"reason":"Требуется ручной разбор: нужна ровно одна плюсовка и один текст","pluses":[p.name for p in audio],"texts":[p.name for p in texts]})
-                        continue
-                    try:
-                        song, original = audio[0], texts[0]
-                        dest = safe(root, rel(song.with_suffix(".lrc")))
-                        if dest == original:
-                            continue
-                        if dest.exists():
-                            raise ValueError("Одноимённый LRC уже существует")
-                        raw = decode(original)
-                        lyric = plain(raw)
-                        if not lyric:
-                            raise ValueError("Исходный текст пуст")
-                        if timed(raw):
-                            raise ValueError("Исходный текст содержит временные метки; требуется ручная проверка")
-                        # Keep original content, including whitespace and headings.
-                        data = raw.encode("utf-8")
-                        actions.append({"action":"plus_write","file":rel(dest),"sha":digest(data),
-                                        "text":data.decode("utf-8"),"sources":[rel(original)]})
-                        actions.append({"action":"plus_convert_cleanup","file":rel(original),"sha":digest(original.read_bytes()),
-                                        "replacement":rel(dest),"replacement_sha":digest(data)})
-                    except Exception as exc:
-                        warnings.append({"file":rel(pf),"reason":"Неоднозначные тексты плюсовки: "+str(exc),"texts":[p.name for p in texts]})
-            archived.extend(p for p in originals if p.suffix.lower() == ".txt")
+                    if dest.exists() or dest in local:
+                        raise ValueError("Одноимённый LRC уже существует")
+                    raw = decode(local[original])
+                    if not plain(raw):
+                        raise ValueError("Исходный текст пуст")
+                    if timed(raw):
+                        raise ValueError("Исходный текст содержит временные метки; требуется ручная проверка")
+                    data = raw.encode("utf-8")
+                    actions.append({"action":"plus_write","file":rel(dest),"sha":digest(data),
+                                    "text":raw,"sources":[rel(original)]})
+                    actions.append({"action":"plus_convert_cleanup","file":rel(original),"sha":digest(local[original].read_bytes()),
+                                    "replacement":rel(dest),"replacement_sha":digest(data)})
+                except Exception as exc:
+                    warnings.append({"file":rel(pf),"reason":"Неоднозначные тексты плюсовки: "+str(exc),"texts":[q.name for q in texts]})
+            archived.extend(q for q in originals if q not in moved_sources and q.suffix.lower() == ".txt")
             for mp3 in mp3s:
                 seen_mp3.add(rel(mp3))
                 try:
@@ -295,7 +308,7 @@ def main():
                     note(mp3, exc)
         except Exception as exc:
             note(folder, exc)
-    if args.mode == "update":
+    if args.mode in {"update", "all"}:
         if not seen_mp3:
             issues.append({"reason":"Не найдено минусовок; очистка запрещена"})
         for key, (data, mp3, source) in desired.items():
@@ -348,6 +361,9 @@ def main():
             actions.append({"action":"delete","file":key,"sha":record["sha"]})
     # Local lyrics problems must not prevent safe writes elsewhere.
     # Keep destructive cleanup disabled whenever the scan is incomplete.
+    # Move sources before converting; all writes precede cleanup of old minus files.
+    order = {"archive": 0, "plus_write": 1, "plus_convert_cleanup": 2, "write": 3, "keep": 3, "delete": 4}
+    actions.sort(key=lambda a: order[a["action"]])
     planned_counts = dict(Counter(a["action"] for a in actions))
     blocked = bool(issues) and (args.mode == "archive" or not seen_mp3)
     executable = [] if blocked else [
@@ -370,7 +386,7 @@ def main():
                 kind = a["action"]
                 if kind == "archive":
                     dest = safe(root, a["dest"])
-                    if dest.exists() or digest(p.read_bytes()) != a["sha"]:
+                    if dest.exists() or linked(dest) or digest(p.read_bytes()) != a["sha"]:
                         raise RuntimeError("Файл изменился после планирования")
                     dest.parent.mkdir(parents=True, exist_ok=True)
                     # Exclusive copy first; original removed only after verification.
@@ -407,7 +423,7 @@ def main():
                     managed.pop(a["file"], None)
                     atomic(statefile, json.dumps(state, ensure_ascii=False, indent=2).encode("utf-8"))
                 completed[kind] += 1
-            if args.mode == "archive":
+            if args.mode in {"archive", "all"}:
                 for old in sorted(legacy_dirs, key=lambda x: -len(Path(x).parts)):
                     folder = safe(root, old)
                     if folder.is_dir():
@@ -420,7 +436,7 @@ def main():
             issues.append({"reason":str(exc)})
         report["completed_counts"] = dict(completed)
         save_report()
-    print("Режим:", args.mode, "ВЫПОЛНЕНИЕ" if args.apply else "ПРЕДПРОСМОТР")
+    print("Режим:", "Обслуживание репертуара" if args.mode == "all" else args.mode, "ВЫПОЛНЕНИЕ" if args.apply else "ПРЕДПРОСМОТР")
     print("Запланировано:", planned_counts)
     if args.apply:
         print("Фактически выполнено:", dict(completed))

@@ -1,7 +1,7 @@
 @echo off
 chcp 65001 >nul
 cd /d "%~dp0"
-py -3 "Подготовить тексты.py" update
+py -3 "Обслуживание репертуара.py"
 set "RESULT=%ERRORLEVEL%"
 pause
 exit /b %RESULT%
