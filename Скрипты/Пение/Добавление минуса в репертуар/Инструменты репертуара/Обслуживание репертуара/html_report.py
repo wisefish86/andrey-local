@@ -1,5 +1,6 @@
 """Self-contained local maintenance report. No external resources or network calls."""
 from html import escape
+from base64 import urlsafe_b64encode
 from pathlib import Path
 from collections import defaultdict
 
@@ -80,7 +81,10 @@ def render_report(report, json_path):
                         f'<p>{esc(item.get("reason", ""))}</p>'
                         f'<p class="path">{esc(item.get("file", ""))}</p>'
                         f'{file_link}{"".join(details)}</div>')
-        folder_link = link(folder, "Открыть папку")
+        folder_link = ""
+        if folder is not None:
+            token = urlsafe_b64encode(str(folder).encode("utf-8")).decode("ascii").rstrip("=")
+            folder_link = f'<a href="andrey-folder://open/{token}">Открыть в проводнике</a> · ' + link(folder, "Открыть в браузере")
         absolute = esc(str(folder)) if folder is not None else ""
         kind = "issues" if any(x[0] == "issues" for x in items) else "warnings"
         cards.append(f'<article data-kind="{kind}"><h2>{esc(heading)}</h2>'
@@ -125,7 +129,7 @@ details{margin:12px 0}summary{cursor:pointer;color:var(--link);font-weight:600}.
 <div class="summary"><section class="panel"><h2>Запланировано</h2><table>{counts(report.get("planned_counts", {}))}</table></section>
 """ + (f'<section class="panel"><h2>Фактически выполнено</h2><table>{counts(report.get("completed_counts", {}))}</table></section>' if report["apply"] else "") + """
 </div><h2>Проблемы для ручного разбора</h2>
-<p class="muted">Ссылки открывают локальные папки или файлы средствами браузера. Если браузер не открывает проводник, скопируйте указанный полный путь в адресную строку проводника. В предпросмотре ссылки ведут в существующую родительскую папку, если новая ещё не создана.</p>
+<p class="muted">Для кнопки «Открыть в проводнике» один раз установите обработчик andrey-folder из Скрипты/Личные/Открытие папок из HTML. Chrome может запросить разрешение. Запасной вариант — открыть папку в браузере или скопировать полный путь. В предпросмотре ссылки ведут в существующую родительскую папку, если новая ещё не создана.</p>
 <label for="search">Поиск по песням, файлам и причинам</label>
 <input id="search" type="search" placeholder="Например, Wonderful Life">
 <p id="visible" aria-live="polite"></p>
