@@ -7,7 +7,8 @@ import os
 import re
 import sys
 import tempfile
-import webbrowser
+import shutil
+import subprocess
 from html_report import render_report
 from collections import Counter
 from datetime import datetime
@@ -121,6 +122,26 @@ def atomic(p, data):
         if os.path.exists(name):
             os.unlink(name)
 
+def open_chrome(path):
+    candidates = [shutil.which("chrome.exe"), shutil.which("chrome")]
+    for name in ("PROGRAMFILES", "PROGRAMFILES(X86)", "LOCALAPPDATA"):
+        if os.environ.get(name):
+            candidates.append(Path(os.environ[name]) / "Google" / "Chrome" / "Application" / "chrome.exe")
+    if os.name == "nt":
+        import winreg
+        for hive in (winreg.HKEY_CURRENT_USER, winreg.HKEY_LOCAL_MACHINE):
+            for view in (0, winreg.KEY_WOW64_32KEY, winreg.KEY_WOW64_64KEY):
+                try:
+                    with winreg.OpenKey(hive, r"SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\chrome.exe", 0, winreg.KEY_READ | view) as key:
+                        candidates.append(winreg.QueryValue(key, None))
+                except OSError:
+                    pass
+    for candidate in candidates:
+        if candidate and Path(candidate).is_file():
+            subprocess.Popen([str(candidate), path.resolve().as_uri()])
+            return True
+    return False
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("mode", nargs="?", default="all", choices=["archive", "update", "all"])
@@ -145,6 +166,7 @@ def main():
         raise RuntimeError("Реестр относится к другому репертуару")
     managed = state["files"]
     actions, issues, missing, warnings = [], [], [], []
+    diagnostics = Counter()
     resolved_mp3 = set()
     protected_old = set()
     desired = {}
@@ -234,6 +256,11 @@ def main():
                 archived.extend(local[q] for q in texts)
                 if not audio and not texts:
                     continue
+                # Multiple already resolved pairs are valid, not a conflict.
+                paired = {q.with_suffix(".lrc").name.casefold() for q in audio}
+                if audio and len(audio) == len(texts) and {q.name.casefold() for q in texts} == paired:
+                    if all(plain(decode(local[q])) for q in texts):
+                        continue
                 if len(audio) != 1 or len(texts) != 1:
                     warnings.append({"file":rel(pf),"reason":"Требуется ручной разбор: нужна ровно одна плюсовка и один текст","pluses":[q.name for q in audio],"texts":[q.name for q in texts]})
                     continue
@@ -320,10 +347,11 @@ def main():
             oldsha = digest(dest.read_bytes()) if dest.is_file() else None
             if dest.exists() and (key not in managed or oldsha != managed[key]["sha"]):
                 if oldsha == newsha:
-                    warnings.append({"file": key, "reason": "Существующий LRC совпадает, но не принадлежит скрипту; оставлен без присвоения"})
+                    diagnostics["matching_existing_lrc"] += 1
                     resolved_mp3.add(mp3)
+                    actions.append({"action":"keep","file":key,"sha":newsha,"oldsha":oldsha,"mp3":mp3,"source":source})
                 else:
-                    warnings.append({"file": key, "reason": "Чужой или вручную изменённый LRC; не перезаписываем"})
+                    warnings.append({"file": key, "reason": "Существующий LRC отличается от источника; требуется проверить, какой текст правильный"})
                 continue
             resolved_mp3.add(mp3)
             actions.append({"action":"keep" if oldsha == newsha else "write","file":key,"sha":newsha,"oldsha":oldsha,"mp3":mp3,"source":source})
@@ -377,6 +405,7 @@ def main():
     reportfile = DATA / "reports" / (datetime.now().strftime("%Y%m%d_%H%M%S_%f") + ".json")
     def save_report():
         atomic(reportfile, json.dumps(report, ensure_ascii=False, indent=2).encode("utf-8"))
+    report["diagnostics"] = dict(diagnostics)
     report["planned_counts"] = planned_counts
     report["completed_counts"] = {}
     report["deferred_count"] = len(actions) - len(executable)
@@ -453,6 +482,7 @@ def main():
     print("Без текста:", len(missing))
     print("Ошибок:", len(issues))
     print("Предупреждений:", len(warnings))
+    print("Совпадающих существующих LRC (не ошибки):", diagnostics["matching_existing_lrc"])
     for item in warnings:
         print(f"ПРЕДУПРЕЖДЕНИЕ: {item['file']} — {item['reason']}")
         if "pluses" in item or "texts" in item:
@@ -465,8 +495,8 @@ def main():
     try:
         atomic(htmlfile, render_report(report, reportfile).encode("utf-8"))
         print("HTML-отчёт:", htmlfile)
-        if args.open_report and not webbrowser.open(htmlfile.resolve().as_uri()):
-            print("Не удалось открыть браузер автоматически; откройте HTML-отчёт вручную")
+        if args.open_report and not open_chrome(htmlfile):
+            print("Google Chrome не найден; откройте HTML-отчёт в Chrome вручную")
     except Exception as exc:
         print("Ошибка HTML-отчёта:", exc)
         return 1
