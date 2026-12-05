@@ -189,16 +189,19 @@ def build_plan(source: Path, excluded: set[str], marker: str,
             if statuses[p] not in status_dirs and statuses[p] not in excluded_statuses:
                 stats["unknown_status_mp3"] += 1
         companions = []
+        backup_names = {"лирика — бэкап", "лирика бэкап"}
         for child in folder.iterdir():
             if child.name.casefold() not in included_subfolders or not child.is_dir() or child.is_symlink() or getattr(child, "is_junction", lambda: False)():
                 continue
             for cc, cd, cn in os.walk(child, followlinks=False):
                 cf = Path(cc)
-                cd[:] = [n for n in cd if n.casefold() not in excluded
+                cd[:] = [n for n in cd if n.casefold() not in excluded and n.casefold() not in backup_names
                          and not (cf / n).is_symlink() and not getattr(cf / n, "is_junction", lambda: False)()]
                 for n in cn:
                     item = cf / n
                     if item.is_file() and not item.is_symlink() and item.suffix.casefold() in {".mp3", ".lrc", ".txt"}:
+                        if item.suffix.casefold() == ".lrc" and item.stem.casefold() in backup_names | {"txt"}:
+                            continue
                         if marker in item.name:
                             continue
                         if item.suffix.casefold() == ".mp3":

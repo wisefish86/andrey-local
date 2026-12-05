@@ -20,6 +20,7 @@ DATA = HERE / "data"
 STAMP = re.compile(r"\[(\d+):([0-5]?\d)(?:[.:](\d{1,3}))?\]")
 META = re.compile(r"^\s*\[(?:ar|al|ti|au|by|offset|re|ve|length):.*\]\s*$", re.I)
 EXT = {".txt", ".lrc"}
+BACKUP_DIR = "Лирика — бэкап"
 
 def digest(data):
     return hashlib.sha256(data).hexdigest()
@@ -128,7 +129,7 @@ def main():
     if not root.is_dir():
         parser.error("Репертуар не найден")
     marker = cfg["filename_marker"]
-    excluded = {x.casefold() for x in cfg["excluded_folders"]} | {"txt", "+"}
+    excluded = {x.casefold() for x in cfg["excluded_folders"]} | {"txt", "+", BACKUP_DIR.casefold()}
     legacy_dirs = set()
     statefile = DATA / "manifests" / (digest(str(root).casefold().encode())[:24] + ".json")
     state = json.loads(statefile.read_text(encoding="utf-8")) if statefile.exists() else {"root": str(root), "files": {}}
@@ -173,10 +174,21 @@ def main():
                         adirs[:] = [n for n in adirs if not linked(here / n)]
                         legacy_dirs.add(rel(here))
                         legacy.extend(here / n for n in anames if not linked(here / n) and (here / n).is_file())
-                moves = [(p, plusdir / p.relative_to(archivedir)) for p in legacy]
+                moves = [(p, plusdir / BACKUP_DIR / p.relative_to(archivedir)
+                          if p.suffix.lower() == ".lrc" and BACKUP_DIR.casefold() not in {x.casefold() for x in p.relative_to(archivedir).parts[:-1]}
+                          else plusdir / p.relative_to(archivedir)) for p in legacy]
                 moves += [(p, plusdir / p.name) for p in originals]
                 moves += [(p, plusdir / p.name) for p in paths
                           if p.suffix.lower() == ".mp3" and marker not in p.name]
+                # Also identify old backups already migrated by an earlier release:
+                # only explicit TXT.lrc or clearly named backup files, never a paired LRC.
+                if plusdir.is_dir():
+                    paired = {q.with_suffix(".lrc").name.casefold() for q in plusdir.iterdir()
+                              if q.is_file() and q.suffix.lower() == ".mp3"}
+                    moves.extend((q, plusdir / BACKUP_DIR / q.name) for q in plusdir.iterdir()
+                                 if q.is_file() and not linked(q) and q.suffix.lower() == ".lrc"
+                                 and q.name.casefold() not in paired
+                                 and q.stem.casefold() in {"txt", "лирика бэкап", "лирика — бэкап"})
                 reserved = {a["dest"].casefold() for a in actions if "dest" in a}
                 for p, dest in moves:
                     safe(root, rel(dest))
@@ -191,43 +203,44 @@ def main():
             archived = []
             pluses = []
             if archivedir.is_dir():
-                archived.extend(p for p in archivedir.iterdir() if p.is_file() and not linked(p) and p.suffix.lower() in EXT)
+                archived.extend(p for p in archivedir.iterdir() if p.is_file() and not linked(p) and p.suffix.lower() == ".txt")
             if plusdir.is_dir():
                 for pc, pd, pn in os.walk(plusdir, followlinks=False, onerror=walk_error):
                     pf = Path(pc)
                     pd[:] = [n for n in pd if n.casefold() not in excluded and not linked(pf / n)]
                     local = [pf / n for n in pn if not linked(pf / n) and (pf / n).is_file()]
-                    texts = [p for p in local if p.suffix.lower() in EXT]
+                    texts = [p for p in local if p.suffix.lower() in EXT
+                             and not (p.suffix.lower() == ".lrc" and p.stem.casefold() in {"txt", "лирика бэкап", "лирика — бэкап"})]
                     audio = [p for p in local if p.suffix.lower() == ".mp3" and marker not in p.name]
                     archived.extend(texts)
                     pluses.extend(audio)
-                    pending = [p for p in audio if not p.with_suffix(".lrc").is_file()]
-                    if not pending:
+                    if not audio and not texts:
                         continue
-                    if len(audio) != 1:
-                        warnings.append({"file":rel(pf),"reason":"Несколько плюсовок без однозначной пары LRC; разберите вручную","pluses":[p.name for p in audio],"texts":[p.name for p in texts]})
+                    if len(audio) != 1 or len(texts) != 1:
+                        warnings.append({"file":rel(pf),"reason":"Требуется ручной разбор: нужна ровно одна плюсовка и один текст","pluses":[p.name for p in audio],"texts":[p.name for p in texts]})
                         continue
                     try:
-                        song = pending[0]
-                        candidates = [p for p in texts if plain(decode(p))]
-                        # Multiple distinct original documents require manual assignment.
-                        lyric = choose([plain(decode(p)) for p in candidates])
-                        if not lyric:
-                            warnings.append({"file":rel(song),"reason":"Нет исходного текста для плюсовки"})
-                            continue
+                        song, original = audio[0], texts[0]
                         dest = safe(root, rel(song.with_suffix(".lrc")))
-                        data = (lyric + "\n").encode("utf-8")
-                        # LRC in + is an original/fallback source, not a disposable generated minus.
+                        if dest == original:
+                            continue
+                        if dest.exists():
+                            raise ValueError("Одноимённый LRC уже существует")
+                        raw = decode(original)
+                        lyric = plain(raw)
+                        if not lyric:
+                            raise ValueError("Исходный текст пуст")
+                        if timed(raw):
+                            raise ValueError("Исходный текст содержит временные метки; требуется ручная проверка")
+                        # Keep original content, including whitespace and headings.
+                        data = raw.encode("utf-8")
                         actions.append({"action":"plus_write","file":rel(dest),"sha":digest(data),
-                                        "text":data.decode("utf-8"),"sources":[rel(p) for p in candidates]})
-                        for original in candidates:
-                            raw = decode(original)
-                            if original.suffix.lower() == ".txt" and tidy(raw) == lyric:
-                                actions.append({"action":"plus_convert_cleanup","file":rel(original),"sha":digest(original.read_bytes()),
-                                                "replacement":rel(dest),"replacement_sha":digest(data)})
+                                        "text":data.decode("utf-8"),"sources":[rel(original)]})
+                        actions.append({"action":"plus_convert_cleanup","file":rel(original),"sha":digest(original.read_bytes()),
+                                        "replacement":rel(dest),"replacement_sha":digest(data)})
                     except Exception as exc:
                         warnings.append({"file":rel(pf),"reason":"Неоднозначные тексты плюсовки: "+str(exc),"texts":[p.name for p in texts]})
-            archived.extend(originals)
+            archived.extend(p for p in originals if p.suffix.lower() == ".txt")
             for mp3 in mp3s:
                 seen_mp3.add(rel(mp3))
                 try:
@@ -338,7 +351,7 @@ def main():
     planned_counts = dict(Counter(a["action"] for a in actions))
     blocked = bool(issues) and (args.mode == "archive" or not seen_mp3)
     executable = [] if blocked else [
-        a for a in actions if not (issues and a["action"] in {"delete", "plus_convert_cleanup"})
+        a for a in actions if not (issues and a["action"] in {"delete"})
     ]
     completed = Counter()
     report = {"mode":args.mode,"apply":args.apply,"root":str(root),"actions":actions,"issues":issues,"missing":missing,"warnings":warnings}
@@ -367,7 +380,7 @@ def main():
                         raise RuntimeError("Контрольная сумма архива не совпала")
                     p.unlink()
                 elif kind == "plus_write":
-                    if p.exists():
+                    if p.exists() or linked(p):
                         raise RuntimeError("LRC плюсовки появился после планирования")
                     data = a["text"].encode("utf-8")
                     if digest(data) != a["sha"]:
@@ -423,6 +436,9 @@ def main():
     print("Предупреждений:", len(warnings))
     for item in warnings:
         print(f"ПРЕДУПРЕЖДЕНИЕ: {item['file']} — {item['reason']}")
+        if "pluses" in item or "texts" in item:
+            print("  Плюсовки:", "; ".join(item.get("pluses", [])) or "нет")
+            print("  Тексты:", "; ".join(item.get("texts", [])) or "нет")
     for item in issues:
         print(f"ОШИБКА: {item.get('file', '')} — {item['reason']}")
     print("Отчёт:", reportfile)
