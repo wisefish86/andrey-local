@@ -274,14 +274,26 @@ def main():
                 note(p, "Старый текст изменён вручную; не удаляем")
                 continue
             actions.append({"action":"delete","file":key,"sha":record["sha"]})
+    # Local lyrics problems must not prevent safe writes elsewhere.
+    # Keep destructive cleanup disabled whenever the scan is incomplete.
+    planned_counts = dict(Counter(a["action"] for a in actions))
+    blocked = bool(issues) and (args.mode == "archive" or not seen_mp3)
+    executable = [] if blocked else [
+        a for a in actions if not (issues and a["action"] == "delete")
+    ]
+    completed = Counter()
     report = {"mode":args.mode,"apply":args.apply,"root":str(root),"actions":actions,"issues":issues,"missing":missing,"warnings":warnings}
     reportfile = DATA / "reports" / (datetime.now().strftime("%Y%m%d_%H%M%S_%f") + ".json")
     def save_report():
         atomic(reportfile, json.dumps(report, ensure_ascii=False, indent=2).encode("utf-8"))
+    report["planned_counts"] = planned_counts
+    report["completed_counts"] = {}
+    report["deferred_count"] = len(actions) - len(executable)
+    report["completed"] = False
     save_report()
-    if args.apply and not issues:
+    if args.apply and not blocked:
         try:
-            for a in actions:
+            for a in executable:
                 p = safe(root, a["file"])
                 kind = a["action"]
                 if kind == "archive":
@@ -310,12 +322,23 @@ def main():
                         p.unlink()
                     managed.pop(a["file"], None)
                     atomic(statefile, json.dumps(state, ensure_ascii=False, indent=2).encode("utf-8"))
-            report["completed"] = True
+                completed[kind] += 1
+            report["completed"] = not issues and len(executable) == len(actions)
         except Exception as exc:
             issues.append({"reason":str(exc)})
+        report["completed_counts"] = dict(completed)
         save_report()
     print("Режим:", args.mode, "ВЫПОЛНЕНИЕ" if args.apply else "ПРЕДПРОСМОТР")
-    print("Действия:", dict(Counter(a["action"] for a in actions)))
+    print("Запланировано:", planned_counts)
+    if args.apply:
+        print("Фактически выполнено:", dict(completed))
+        print("Не выполнено:", len(actions) - sum(completed.values()))
+        if blocked:
+            print("Выполнение заблокировано: ошибка архивирования или нет обработанных минусовок")
+        elif issues:
+            print("Обработка частичная: проблемные файлы пропущены; при ошибках проверки очистка отложена")
+    elif issues:
+        print("При выполнении: безопасные записи разрешены, очистка отложена" if not blocked else "Выполнение заблокировано")
     print("Без текста:", len(missing))
     print("Ошибок:", len(issues))
     print("Предупреждений:", len(warnings))
