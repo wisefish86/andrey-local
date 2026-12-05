@@ -77,15 +77,34 @@ def decode(p):
     except UnicodeDecodeError:
         return b.decode("cp1251")
 
+def title_key(name):
+    """Song title precedes underscores; ignore arrangement/key annotations."""
+    name = re.split(r"_{2,}", name, maxsplit=1)[0]
+    name = re.sub(r"\([^()]*\)|\[[^\[\]]*\]|«[^»]*»|“[^”]*”|\"[^\"]*\"", " ", name)
+    name = name.casefold().replace("ё", "е")
+    return " ".join(re.findall(r"[^\W_]+", name, flags=re.UNICODE))
+
 def archive_text(mp3, files):
     exact = [p for p in files if p.stem.casefold() == mp3.stem.casefold()]
-    selected = exact or files
-    # Without exact match, multiple source names may represent different arrangements.
-    if not exact and len({p.stem.casefold() for p in selected}) > 1:
-        raise ValueError("Несколько архивных текстов без точного совпадения имени")
-    texts = [decode(p) for p in selected]
-    synced = choose([s for s in texts if timed(s)])
-    return synced or choose(texts)
+    title = title_key(mp3.stem)
+    matched = [p for p in files if title and
+               f" {title} " in f" {title_key(p.stem)} "]
+    selected = exact or matched or (files if len(files) == 1 else [])
+    if not selected and files:
+        raise ValueError("Нет совпадения по названию песни: " + title +
+                         "; архив: " + ", ".join(p.name for p in files))
+    pairs = [(p, decode(p)) for p in selected]
+    pairs = [(p, s) for p, s in pairs if plain(s)]
+    preferred = [(p, s) for p, s in pairs if timed(s)] or pairs
+    try:
+        lyric = choose([s for p, s in preferred])
+    except ValueError as exc:
+        raise ValueError(str(exc) + "; кандидаты: " +
+                         ", ".join(p.name for p, s in preferred)) from exc
+    if not lyric:
+        return "", "archive"
+    source = next(p for p, s in preferred if tidy(s) == lyric)
+    return lyric, "archive: " + str(source.name)
 
 def atomic(p, data):
     p.parent.mkdir(parents=True, exist_ok=True)
@@ -156,9 +175,10 @@ def main():
                 try:
                     lyric, source = embedded(load_tags(mp3))
                     if not lyric:
-                        lyric, source = archive_text(mp3, archived), "archive"
+                        lyric, source = archive_text(mp3, archived)
                     if not plain(lyric):
                         missing.append(rel(mp3))
+                        note(mp3, "Текст отсутствует: нет пригодной встроенной лирики или архивного текста")
                         continue
                     for ext, value in ((".txt", plain(lyric)), (".lrc", tidy(lyric))):
                         dest = mp3.with_suffix(ext)
@@ -236,8 +256,8 @@ def main():
     print("Действия:", dict(Counter(a["action"] for a in actions)))
     print("Без текста:", len(missing))
     print("Ошибок:", len(issues))
-    for item in issues[:20]:
-        print(item)
+    for item in issues:
+        print(f"ОШИБКА: {item.get('file', '')} — {item['reason']}")
     print("Отчёт:", reportfile)
     return int(bool(issues))
 
