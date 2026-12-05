@@ -78,7 +78,13 @@ def load_settings(file: Path) -> dict:
         raise ValueError("thematic_subfolders: соответствия тегов TIT1 и имён папок")
     if len({k.strip().casefold() for k in themes}) != len(themes):
         raise ValueError("Дублирующиеся тематические теги")
+    included = cfg.get("included_song_subfolders", ["+"])
+    if not isinstance(included, list) or not all(isinstance(x, str) and safe_folder_name(x) for x in included):
+        raise ValueError("included_song_subfolders: список имён подпапок")
+    if {x.casefold() for x in included} & {x.casefold() for x in folders}:
+        raise ValueError("Подпапка одновременно разрешена и исключена")
     return {
+        "included_song_subfolders": {x.casefold() for x in included},
         "source": Path(cfg["source_root"]).resolve(),
         "target": Path(cfg["target_root"]).resolve(),
         "marker": marker,
@@ -149,14 +155,16 @@ def load_state(target: Path, file: Path) -> dict:
 
 def build_plan(source: Path, excluded: set[str], marker: str,
                status_dirs: dict[str, str], excluded_statuses: set[str],
-               themes: dict[str, str]):
+               themes: dict[str, str], included_subfolders: set[str] | None = None):
+    included_subfolders = {"+"} if included_subfolders is None else included_subfolders
     plan: dict[str, Path] = {}
     origins: dict[str, str] = {}
     errors: list[str] = []
     stats = Counter()
     for current, dirs, files in os.walk(source, followlinks=False):
-        dirs[:] = [name for name in dirs if name.casefold() not in excluded
-                  and not (Path(current) / name).is_symlink()]
+        dirs[:] = [name for name in dirs if name.casefold() not in excluded and name.casefold() not in included_subfolders
+                  and not (Path(current) / name).is_symlink()
+                  and not getattr(Path(current) / name, "is_junction", lambda: False)()]
         folder = Path(current)
         if folder == source:
             continue
@@ -180,12 +188,34 @@ def build_plan(source: Path, excluded: set[str], marker: str,
         for p in tagged:
             if statuses[p] not in status_dirs and statuses[p] not in excluded_statuses:
                 stats["unknown_status_mp3"] += 1
+        companions = []
+        for child in folder.iterdir():
+            if child.name.casefold() not in included_subfolders or not child.is_dir() or child.is_symlink() or getattr(child, "is_junction", lambda: False)():
+                continue
+            for cc, cd, cn in os.walk(child, followlinks=False):
+                cf = Path(cc)
+                cd[:] = [n for n in cd if n.casefold() not in excluded
+                         and not (cf / n).is_symlink() and not getattr(cf / n, "is_junction", lambda: False)()]
+                for n in cn:
+                    item = cf / n
+                    if item.is_file() and not item.is_symlink() and item.suffix.casefold() in {".mp3", ".lrc", ".txt"}:
+                        if marker in item.name:
+                            continue
+                        if item.suffix.casefold() == ".mp3":
+                            try:
+                                values = read_txxx(load_tags(item), "TXXX:OCCASION")
+                                if values and clean(values[0]).casefold() in excluded_statuses:
+                                    continue
+                            except Exception as exc:
+                                errors.append(f"Ошибка чтения ID3: {item}: {exc}")
+                                continue
+                        companions.append(item)
         for category in sorted(set(assignments.values()) - {""}):
             stats["song_folders"] += 1
-            for path in paths:
+            for path in paths + companions:
                 if not path.is_file():
                     continue
-                if path.suffix.casefold() == ".mp3":
+                if path.parent == folder and path.suffix.casefold() == ".mp3":
                     st = statuses[path]
                     if st in excluded_statuses:
                         continue
@@ -193,7 +223,11 @@ def build_plan(source: Path, excluded: set[str], marker: str,
                         continue
                     # Other MP3 files without the main marker are companion files
                     # (for example, pluses) and belong alongside this song.
-                rel = (Path(category) / folder.name / path.name).as_posix()
+                if path.parent == folder and path.suffix.casefold() in {".lrc", ".txt"} and marker in path.name:
+                    matching = next((p for p in tagged if p.stem.casefold() == path.stem.casefold()), None)
+                    if matching is not None and assignments.get(matching) != category:
+                        continue
+                rel = (Path(category) / folder.name / path.relative_to(folder)).as_posix()
                 folded = rel.casefold()
                 if folded in origins and origins[folded] != str(path):
                     errors.append("Коллизия имён: " + rel + " (" + origins[folded] + " / " + str(path) + ")")
@@ -336,7 +370,7 @@ def main() -> int:
     previous = load_state(target, state_file)
     plan, errors, counts = build_plan(
         source, excluded, marker, settings["status_directories"], settings["excluded_statuses"],
-        settings["thematic_subfolders"]
+        settings["thematic_subfolders"], settings["included_song_subfolders"]
     )
     if not plan:
         errors.append("Не найдено ни одного подходящего файла: синхронизация отменена.")

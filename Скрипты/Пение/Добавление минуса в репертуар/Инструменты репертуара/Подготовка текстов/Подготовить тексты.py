@@ -128,7 +128,8 @@ def main():
     if not root.is_dir():
         parser.error("Репертуар не найден")
     marker = cfg["filename_marker"]
-    excluded = {x.casefold() for x in cfg["excluded_folders"]} | {"txt"}
+    excluded = {x.casefold() for x in cfg["excluded_folders"]} | {"txt", "+"}
+    legacy_dirs = set()
     statefile = DATA / "manifests" / (digest(str(root).casefold().encode())[:24] + ".json")
     state = json.loads(statefile.read_text(encoding="utf-8")) if statefile.exists() else {"root": str(root), "files": {}}
     if state["root"] != str(root):
@@ -157,23 +158,76 @@ def main():
         archivedir = folder / "TXT"
         try:
             safe(root, rel(archivedir))
+            plusdir = safe(root, rel(folder / "+"))
+            if plusdir.exists() and not plusdir.is_dir():
+                raise ValueError("Путь + не является папкой")
             sidecars = {mp3.with_suffix(".lrc").name.casefold() for mp3 in mp3s}
             originals = [p for p in paths if p.suffix.lower() in EXT and rel(p) not in managed
                          and p.name.casefold() not in sidecars]
             if args.mode == "archive":
-                for p in originals:
-                    dest = archivedir / p.name
-                    i = 2
-                    reserved = {a["dest"].casefold() for a in actions}
-                    while dest.exists() or linked(dest) or rel(dest).casefold() in reserved:
-                        dest = archivedir / f"{p.stem} ({i}){p.suffix}"
-                        i += 1
+                # Migrate legacy archive and loose pluses without overwriting anything.
+                legacy = []
+                if archivedir.is_dir():
+                    for current_archive, adirs, anames in os.walk(archivedir, followlinks=False, onerror=walk_error):
+                        here = Path(current_archive)
+                        adirs[:] = [n for n in adirs if not linked(here / n)]
+                        legacy_dirs.add(rel(here))
+                        legacy.extend(here / n for n in anames if not linked(here / n) and (here / n).is_file())
+                moves = [(p, plusdir / p.relative_to(archivedir)) for p in legacy]
+                moves += [(p, plusdir / p.name) for p in originals]
+                moves += [(p, plusdir / p.name) for p in paths
+                          if p.suffix.lower() == ".mp3" and marker not in p.name]
+                reserved = {a["dest"].casefold() for a in actions if "dest" in a}
+                for p, dest in moves:
+                    safe(root, rel(dest))
+                    if dest.exists() or linked(dest) or rel(dest).casefold() in reserved:
+                        warnings.append({"file": rel(p), "reason": "Конфликт переноса в +; исходник оставлен", "dest": rel(dest)})
+                        continue
+                    reserved.add(rel(dest).casefold())
                     actions.append({"action":"archive","file":rel(p),"dest":rel(dest),"sha":digest(p.read_bytes())})
                 continue
             if originals:
-                note(folder, "Есть неархивированные TXT/LRC: сначала архивирование")
-                continue
-            archived = [p for p in archivedir.iterdir() if p.is_file() and not linked(p) and p.suffix.lower() in EXT] if archivedir.is_dir() else []
+                warnings.append({"file": rel(folder), "reason": "Есть исходные тексты рядом с минусовками; запустите архивирование для переноса в +"})
+            archived = []
+            pluses = []
+            if archivedir.is_dir():
+                archived.extend(p for p in archivedir.iterdir() if p.is_file() and not linked(p) and p.suffix.lower() in EXT)
+            if plusdir.is_dir():
+                for pc, pd, pn in os.walk(plusdir, followlinks=False, onerror=walk_error):
+                    pf = Path(pc)
+                    pd[:] = [n for n in pd if n.casefold() not in excluded and not linked(pf / n)]
+                    local = [pf / n for n in pn if not linked(pf / n) and (pf / n).is_file()]
+                    texts = [p for p in local if p.suffix.lower() in EXT]
+                    audio = [p for p in local if p.suffix.lower() == ".mp3" and marker not in p.name]
+                    archived.extend(texts)
+                    pluses.extend(audio)
+                    pending = [p for p in audio if not p.with_suffix(".lrc").is_file()]
+                    if not pending:
+                        continue
+                    if len(audio) != 1:
+                        warnings.append({"file":rel(pf),"reason":"Несколько плюсовок без однозначной пары LRC; разберите вручную","pluses":[p.name for p in audio],"texts":[p.name for p in texts]})
+                        continue
+                    try:
+                        song = pending[0]
+                        candidates = [p for p in texts if plain(decode(p))]
+                        # Multiple distinct original documents require manual assignment.
+                        lyric = choose([plain(decode(p)) for p in candidates])
+                        if not lyric:
+                            warnings.append({"file":rel(song),"reason":"Нет исходного текста для плюсовки"})
+                            continue
+                        dest = safe(root, rel(song.with_suffix(".lrc")))
+                        data = (lyric + "\n").encode("utf-8")
+                        # LRC in + is an original/fallback source, not a disposable generated minus.
+                        actions.append({"action":"plus_write","file":rel(dest),"sha":digest(data),
+                                        "text":data.decode("utf-8"),"sources":[rel(p) for p in candidates]})
+                        for original in candidates:
+                            raw = decode(original)
+                            if original.suffix.lower() == ".txt" and tidy(raw) == lyric:
+                                actions.append({"action":"plus_convert_cleanup","file":rel(original),"sha":digest(original.read_bytes()),
+                                                "replacement":rel(dest),"replacement_sha":digest(data)})
+                    except Exception as exc:
+                        warnings.append({"file":rel(pf),"reason":"Неоднозначные тексты плюсовки: "+str(exc),"texts":[p.name for p in texts]})
+            archived.extend(originals)
             for mp3 in mp3s:
                 seen_mp3.add(rel(mp3))
                 try:
@@ -189,7 +243,7 @@ def main():
                                 and title_key(Path(old).stem) == title_key(mp3.stem)]
                     lyric, source = embedded(load_tags(mp3))
                     reason = ""
-                    if not plain(lyric) and plain(previous_lyric):
+                    if not plain(lyric) and plain(previous_lyric) and timed(previous_lyric):
                         reason = "Встроенная лирика исчезла; сохранён существующий LRC"
                     elif timed(previous_lyric) and not timed(lyric):
                         reason = "Синхронная лирика исчезла из MP3; сохранён прежний LRC с метками"
@@ -207,6 +261,11 @@ def main():
                         continue
                     if not lyric:
                         lyric, source = archive_text(mp3, archived)
+                        # Text from a plus/legacy archive is not timed to this arrangement.
+                        lyric = plain(lyric)
+                    if not plain(lyric) and plain(previous_lyric):
+                        warnings.append({"file":rel(mp3),"reason":"Источник текста отсутствует; сохранён прежний LRC","recovery":key})
+                        continue
                     if not plain(lyric):
                         missing.append(rel(mp3))
                         note(mp3, "Текст отсутствует: нет пригодной встроенной лирики или архивного текста")
@@ -279,7 +338,7 @@ def main():
     planned_counts = dict(Counter(a["action"] for a in actions))
     blocked = bool(issues) and (args.mode == "archive" or not seen_mp3)
     executable = [] if blocked else [
-        a for a in actions if not (issues and a["action"] == "delete")
+        a for a in actions if not (issues and a["action"] in {"delete", "plus_convert_cleanup"})
     ]
     completed = Counter()
     report = {"mode":args.mode,"apply":args.apply,"root":str(root),"actions":actions,"issues":issues,"missing":missing,"warnings":warnings}
@@ -307,6 +366,18 @@ def main():
                     if digest(dest.read_bytes()) != a["sha"] or digest(p.read_bytes()) != a["sha"]:
                         raise RuntimeError("Контрольная сумма архива не совпала")
                     p.unlink()
+                elif kind == "plus_write":
+                    if p.exists():
+                        raise RuntimeError("LRC плюсовки появился после планирования")
+                    data = a["text"].encode("utf-8")
+                    if digest(data) != a["sha"]:
+                        raise RuntimeError("Контрольная сумма текста плюсовки не совпала")
+                    atomic(p, data)
+                elif kind == "plus_convert_cleanup":
+                    replacement = safe(root, a["replacement"])
+                    if not replacement.is_file() or digest(replacement.read_bytes()) != a["replacement_sha"] or digest(p.read_bytes()) != a["sha"]:
+                        raise RuntimeError("Не подтверждена сохранность исходного текста")
+                    p.unlink()
                 elif kind in {"write","keep"}:
                     current = digest(p.read_bytes()) if p.is_file() else None
                     if current != a["oldsha"]:
@@ -323,6 +394,14 @@ def main():
                     managed.pop(a["file"], None)
                     atomic(statefile, json.dumps(state, ensure_ascii=False, indent=2).encode("utf-8"))
                 completed[kind] += 1
+            if args.mode == "archive":
+                for old in sorted(legacy_dirs, key=lambda x: -len(Path(x).parts)):
+                    folder = safe(root, old)
+                    if folder.is_dir():
+                        try:
+                            folder.rmdir()
+                        except OSError:
+                            pass
             report["completed"] = not issues and len(executable) == len(actions)
         except Exception as exc:
             issues.append({"reason":str(exc)})
