@@ -208,7 +208,8 @@ def safe_destination(target: Path, relative: str) -> Path:
     path = target / Path(relative)
     if not path.resolve(strict=False).is_relative_to(target.resolve()):
         raise RuntimeError("Выход за пределы целевого каталога: " + relative)
-    if any(part.is_symlink() for part in [path, *path.parents] if part != target and target in part.parents):
+    if any(part.is_symlink() or getattr(part, "is_junction", lambda: False)()
+           for part in [path, *path.parents] if part != target and target in part.parents):
         raise RuntimeError("Символическая ссылка в назначении: " + relative)
     return path
 
@@ -249,14 +250,33 @@ def examine(target: Path, plan: dict[str, Path], previous: dict):
     return actions, problems
 
 
-def folders_to_cleanup(previous: dict, plan: dict[str, Path]) -> list[str]:
-    """Only song folders previously owned by this tool, no category roots."""
+def folders_to_cleanup(previous: dict, plan: dict[str, Path], target: Path,
+                       category_roots: set[str]) -> list[str]:
+    """Clean obsolete managed directories and empty legacy category trees."""
     def managed_dirs(entries):
         return {parent.as_posix() for rel in entries for parent in Path(rel).parents
                 if len(parent.parts) >= 2}
     old = managed_dirs(previous)
     active = managed_dirs(plan)
-    return sorted(old - active, key=lambda name: (-name.count("/"), name.casefold()))
+    protected = {name.casefold() for name in category_roots}
+    candidates = old - active
+    # The legacy root may already be absent from the current manifest.
+    # Inspect only the known obsolete category; never recurse into links.
+    for current, dirs, files in os.walk(target / "06 Тематические", followlinks=False):
+        folder = Path(current)
+        if folder.is_symlink() or getattr(folder, "is_junction", lambda: False)():
+            dirs[:] = []
+            continue
+        dirs[:] = [name for name in dirs if not (folder / name).is_symlink()
+                   and not getattr(folder / name, "is_junction", lambda: False)()]
+        candidates.add(folder.relative_to(target).as_posix())
+    # Include obsolete roots still represented in the old manifest.
+    candidates.update(Path(rel).parts[0] for rel in previous
+                      if len(Path(rel).parts) >= 2)
+    active_folded = {name.casefold() for name in active}
+    return sorted((name for name in candidates
+                   if name.casefold() not in protected and name.casefold() not in active_folded),
+                  key=lambda name: (-name.count("/"), name.casefold()))
 
 
 def cleanup_empty_folders(target: Path, candidates: list[str]) -> tuple[list[str], list[str]]:
@@ -322,7 +342,7 @@ def main() -> int:
         errors.append("Не найдено ни одного подходящего файла: синхронизация отменена.")
     actions, conflicts = examine(target, plan, previous)
     errors.extend(conflicts)
-    folders = folders_to_cleanup(previous, plan)
+    folders = folders_to_cleanup(previous, plan, target, set(settings["status_directories"].values()))
     report = {
         "mode": "apply" if args.apply else "preview",
         "source": str(source), "target": str(target),
@@ -368,7 +388,7 @@ def main() -> int:
     print("Файлов для раскладки:", len(plan))
     for kind, count in sorted(Counter(a[0] for a in actions).items()):
         print(kind, count)
-    print("Папок старых категорий для проверки на пустоту:", len(folders))
+    print("Устаревших папок для проверки на пустоту:", len(folders))
     if args.apply and not errors:
         print("Удалено пустых папок песен:", len(report.get("removed_folders", [])))
         print("Оставлено непустых папок:", len(report.get("nonempty_folders_kept", [])))

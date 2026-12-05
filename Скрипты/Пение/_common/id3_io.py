@@ -276,5 +276,5 @@ def phone_category(status: str, tags: ID3, categories: dict[str, str],
                 for part in value.split(";")}
     for tag, folder in thematic_subfolders.items():
         if tag.strip().casefold() in grouping:
-            return category + "/" + folder
+            return category + "/" + (folder if folder.startswith("- ") else "- " + folder)
     return category
