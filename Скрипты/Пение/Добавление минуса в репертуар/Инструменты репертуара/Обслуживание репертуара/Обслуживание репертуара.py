@@ -7,6 +7,8 @@ import os
 import re
 import sys
 import tempfile
+import webbrowser
+from html_report import render_report
 from collections import Counter
 from datetime import datetime
 from pathlib import Path
@@ -123,6 +125,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("mode", nargs="?", default="all", choices=["archive", "update", "all"])
     parser.add_argument("--apply", action="store_true")
+    parser.add_argument("--open-report", action="store_true", help="Открыть HTML-отчёт после ручного запуска")
     parser.add_argument("--source", type=Path)
     args = parser.parse_args()
     cfg = json.loads(CONFIG.read_text(encoding="utf-8-sig"))
@@ -457,7 +460,16 @@ def main():
             print("  Тексты:", "; ".join(item.get("texts", [])) or "нет")
     for item in issues:
         print(f"ОШИБКА: {item.get('file', '')} — {item['reason']}")
-    print("Отчёт:", reportfile)
+    print("JSON-отчёт:", reportfile)
+    htmlfile = reportfile.with_suffix(".html")
+    try:
+        atomic(htmlfile, render_report(report, reportfile).encode("utf-8"))
+        print("HTML-отчёт:", htmlfile)
+        if args.open_report and not webbrowser.open(htmlfile.resolve().as_uri()):
+            print("Не удалось открыть браузер автоматически; откройте HTML-отчёт вручную")
+    except Exception as exc:
+        print("Ошибка HTML-отчёта:", exc)
+        return 1
     return int(bool(issues))
 
 if __name__ == "__main__":
