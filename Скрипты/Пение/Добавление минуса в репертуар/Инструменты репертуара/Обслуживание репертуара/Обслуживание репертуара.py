@@ -10,6 +10,7 @@ import tempfile
 import shutil
 import subprocess
 from html_report import render_report
+from lyric_compare import compare
 from collections import Counter
 from datetime import datetime
 from pathlib import Path
@@ -345,14 +346,22 @@ def main():
             dest = safe(root, key)
             newsha = digest(data)
             oldsha = digest(dest.read_bytes()) if dest.is_file() else None
-            if dest.exists() and (key not in managed or oldsha != managed[key]["sha"]):
-                if oldsha == newsha:
+            if dest.is_file():
+                difference = compare(decode(dest), data.decode("utf-8"))
+                if difference is None:
+                    # Do not rewrite formatting or adopt a byte hash that was not read.
                     diagnostics["matching_existing_lrc"] += 1
                     resolved_mp3.add(mp3)
-                    actions.append({"action":"keep","file":key,"sha":newsha,"oldsha":oldsha,"mp3":mp3,"source":source})
-                else:
-                    warnings.append({"file": key, "reason": "Существующий LRC отличается от источника; требуется проверить, какой текст правильный"})
-                continue
+                    actions.append({"action":"keep","file":key,"sha":oldsha,"oldsha":oldsha,"mp3":mp3,"source":source})
+                    continue
+                # A known unchanged generated file may follow a legitimate MP3
+                # update. Unknown or manually edited files need a choice.
+                if key not in managed or oldsha != managed[key]["sha"]:
+                    reason = ("Различаются временные метки" if difference["kind"] == "timing"
+                              else "Различается текст песни")
+                    warnings.append({"file":key,"reason":reason+"; существующий LRC сохранён",
+                                     "source":source,"mp3":mp3,"diff":difference})
+                    continue
             resolved_mp3.add(mp3)
             actions.append({"action":"keep" if oldsha == newsha else "write","file":key,"sha":newsha,"oldsha":oldsha,"mp3":mp3,"source":source})
         # Remove stale output only when its associated MP3 is gone, never on a failed lyrics read.

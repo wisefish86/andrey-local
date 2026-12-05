@@ -62,6 +62,19 @@ def render_report(report, json_path):
                         candidate = path_for(str(candidate))
                     entries.append("<li>" + (link(candidate, value) if candidate is not None and candidate.is_file() else esc(value)) + "</li>")
                 details.append(f"<p><strong>{title}</strong></p><ul>{''.join(entries)}</ul>")
+            if item.get("diff"):
+                changes = item["diff"]["rows"]
+                diff_rows = []
+                for change in changes:
+                    old_no = change["old_line"] if change["old_line"] is not None else "—"
+                    new_no = change["new_line"] if change["new_line"] is not None else "—"
+                    diff_rows.append(f'<tr><td class="diff-old"><small>{esc(old_no)}</small> {esc(change["old"])}</td>'
+                                     f'<td class="diff-new"><small>{esc(new_no)}</small> {esc(change["new"])}</td></tr>')
+                source = esc(item.get("source", ""))
+                details.append(f'<details><summary>Показать различия ({len(changes)})</summary>'
+                               f'<p class="muted">Источник: {source}. Номера непустых строк и временных меток после нормализации.</p>'
+                               f'<table class="diff"><thead><tr><th>Существующий LRC</th><th>Источник</th></tr></thead>'
+                               f'<tbody>{"".join(diff_rows)}</tbody></table></details>')
             file_link = link(path, "Открыть файл") if path is not None and path.is_file() else ""
             body.append(f'<div class="problem {key}"><strong class="status">{label}</strong>'
                         f'<p>{esc(item.get("reason", ""))}</p>'
@@ -100,7 +113,7 @@ a{color:var(--link);font-weight:600}a:focus-visible,input:focus-visible{outline:
 .issues{border-color:var(--err)}.issues .status{color:var(--err)}.warnings{border-color:var(--warn)}.warnings .status{color:var(--warn)}
 table{width:100%;border-collapse:collapse;font-size:14px}td{padding:6px;border-bottom:1px solid var(--border)}td:last-child{text-align:right}
 input{width:100%;font:inherit;padding:12px;border:1px solid var(--border);border-radius:8px;background:var(--panel);color:var(--fg)}
-.links{margin:8px 0}ul{margin:4px 0;padding-left:22px}[hidden]{display:none!important}
+details{margin:12px 0}summary{cursor:pointer;color:var(--link);font-weight:600}.diff{table-layout:fixed;margin:8px 0}.diff th{text-align:left;padding:8px}.diff td{width:50%;text-align:left;vertical-align:top;white-space:pre-wrap;overflow-wrap:anywhere}.diff-old{background:rgba(210,55,55,.12)}.diff-new{background:rgba(40,150,80,.12)}.diff small{color:var(--muted);font-variant-numeric:tabular-nums}.links{margin:8px 0}ul{margin:4px 0;padding-left:22px}[hidden]{display:none!important}
 </style></head><body><main>""" + f"""
 <h1>Обслуживание репертуара</h1><p class="muted">{esc(mode)} · {esc(json_path.stem)} · {esc(result)}</p>
 <p class="path">{esc(root)}</p><p>{link(json_path, "JSON-отчёт")}</p>
