@@ -19,9 +19,9 @@ HERE = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(HERE.parents[2]))
 from _common.id3_io import load_tags
 
-CONFIG = HERE.parent / "Распределение минусов" / "config.json"
+CONFIG = HERE / "config.json"
 DATA = HERE / "data"
-LEGACY_DATA = HERE.parent / "Подготовка текстов" / "data"
+LEGACY_DATA = DATA / "legacy_lyrics"
 STAMP = re.compile(r"\[(\d+):([0-5]?\d)(?:[.:](\d{1,3}))?\]")
 META = re.compile(r"^\s*\[(?:ar|al|ti|au|by|offset|re|ve|length):.*\]\s*$", re.I)
 EXT = {".txt", ".lrc"}
@@ -144,6 +144,8 @@ def open_chrome(path):
     return False
 
 def main():
+    from migrate_legacy import migrate
+    migrate()
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("mode", nargs="?", default="all", choices=["archive", "update", "all"])
     parser.add_argument("--apply", action="store_true")

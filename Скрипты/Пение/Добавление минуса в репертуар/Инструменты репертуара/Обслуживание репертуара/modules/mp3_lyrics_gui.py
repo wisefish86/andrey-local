@@ -343,6 +343,8 @@ class MainWindow(QMainWindow):
 
 
 if __name__ == "__main__":
+    from migrate_legacy import migrate
+    migrate()
     app = QApplication(sys.argv)
     window = MainWindow(); window.show()
     sys.exit(app.exec())

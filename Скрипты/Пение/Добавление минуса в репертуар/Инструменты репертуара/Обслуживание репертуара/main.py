@@ -15,7 +15,7 @@ MODULES = HERE / "modules"
 sys.path.insert(0,str(MODULES))
 from html_report import render_report
 from update_lyrics import open_chrome, atomic
-CONFIG = HERE.parent / "Распределение минусов" / "config.json"
+CONFIG = HERE / "config.json"
 DATA = HERE / "data"
 
 @contextmanager
@@ -40,6 +40,8 @@ def main():
     parser.add_argument("--open-report",action="store_true")
     args=parser.parse_args()
     with lock():
+        from migrate_legacy import migrate
+        migrate()
         return run(args)
 
 def run(args):

@@ -14,7 +14,7 @@ import shutil
 import sys
 
 ROOT = Path(__file__).resolve().parents[3]
-VERSION_DATA = ROOT / "Инструменты репертуара" / "Синхронизация версий минусов" / "data"
+VERSION_DATA = Path(__file__).resolve().parents[1] / "data" / "versions"
 PENIE = ROOT.parent
 sys.path.insert(0, str(PENIE / "_common"))
 from id3_io import read_text, split_multi  # noqa: E402
@@ -230,6 +230,8 @@ def apply_changes(plan: list[dict], backup_root: Path) -> tuple[int, list[dict]]
 
 
 def main(argv=None) -> int:
+    from migrate_legacy import migrate
+    migrate()
     parser = argparse.ArgumentParser(description="Проверка и синхронизация тегов в-")
     parser.add_argument("--apply", action="store_true", help="Применить изменения после создания резервных копий")
     parser.add_argument("--root", type=Path, help="Переопределить каталог минусов (для тестов)")

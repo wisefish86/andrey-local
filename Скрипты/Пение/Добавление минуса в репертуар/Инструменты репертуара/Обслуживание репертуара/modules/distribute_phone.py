@@ -16,14 +16,15 @@ from collections import Counter
 from datetime import datetime
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parents[2] / "Распределение минусов"
+ROOT = Path(__file__).resolve().parents[1]
+PHONE_DATA = ROOT / "data" / "phone"
 APP_ROOT = ROOT.parents[1]
 sys.path.insert(0, str(APP_ROOT.parent))
 from _common.id3_io import clean, load_tags, read_txxx, phone_category
 
 CONFIG_FILE = ROOT / "config.json"
-LEGACY_STATE_FILE = ROOT / "data" / "syncthing_manifest.json"
-MANIFEST_DIR = ROOT / "data" / "manifests"
+LEGACY_STATE_FILE = PHONE_DATA / "syncthing_manifest.json"
+MANIFEST_DIR = PHONE_DATA / "manifests"
 # Historical root is only used to safely adopt manifests created before v2.
 LEGACY_V1_TARGET = Path(r"D:\Sync\Syncthing\С ПК на телефон\Минусы по категориям")
 
@@ -346,6 +347,8 @@ def atomic_copy(source: Path, dest: Path) -> None:
 
 
 def main() -> int:
+    from migrate_legacy import migrate
+    migrate()
     parser = argparse.ArgumentParser(description="Распределить копии песен по категориям для телефона")
     parser.add_argument("--apply", action="store_true", help="Копировать и убирать устаревшие управляемые копии")
     parser.add_argument("--config", type=Path, default=CONFIG_FILE, help="JSON настроек этого инструмента")
@@ -415,7 +418,7 @@ def main() -> int:
         except Exception as exc:
             errors.append("Ошибка копирования; повторите запуск: " + repr(exc))
         report["errors"] = errors
-    report_dir = ROOT / "data" / "reports"
+    report_dir = PHONE_DATA / "reports"
     report_dir.mkdir(parents=True, exist_ok=True)
     report_file = args.report_file or report_dir / ("sync_" + datetime.now().strftime("%Y%m%d_%H%M%S") + ".json")
     report_file.write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")

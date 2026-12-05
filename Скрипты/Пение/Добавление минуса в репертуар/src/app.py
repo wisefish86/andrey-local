@@ -1183,16 +1183,16 @@ class MainWindow(QMainWindow):
 
         tools_layout.addWidget(
             tool_button(
-                "🔎 Для телефона — проверка",
-                "Показать план копирования песен по ID3-статусам без изменений на диске",
+                "🔎 Репертуар — проверка",
+                "Проверить все этапы обслуживания репертуара",
                 lambda: self.launch_repertoire_tool("phone_sync_preview"),
             ),
             3, 1,
         )
         tools_layout.addWidget(
             tool_button(
-                "📱 Для телефона — обновить",
-                "Скопировать плоские папки песен в Syncthing; убрать лишь старые управляемые копии",
+                "📱 Репертуар — обслуживание",
+                "Последовательно обслужить репертуар и обновить телефон",
                 lambda: self.launch_repertoire_tool("phone_sync_apply"),
             ),
             4, 1,
@@ -2495,7 +2495,7 @@ class MainWindow(QMainWindow):
                 reason + "\n\nЗапустить сразу два обновления?\n"
                 "• Папки минусов для телефона (Syncthing).\n"
                 "• Каталог Singer Andrey на сайте (экспорт JSON и WinSCP).\n\n"
-                "Скрипты выполняются в отдельных окнах; удаление старых управляемых "
+                "Обслуживание и каталог сайта выполняются в отдельных окнах; удаление старых управляемых "
                 "копий Syncthing распространится на телефон."
             )
             run_both_button = dialog.addButton("Запустить оба", QMessageBox.AcceptRole)

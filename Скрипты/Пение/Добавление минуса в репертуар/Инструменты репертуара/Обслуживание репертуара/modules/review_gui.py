@@ -214,6 +214,8 @@ class ReviewWindow(QMainWindow):
 
 
 def main():
+    from migrate_legacy import migrate
+    migrate()
     import argparse
     parser = argparse.ArgumentParser()
     parser.add_argument("--silent-when-clean", action="store_true")

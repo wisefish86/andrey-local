@@ -1,7 +1,7 @@
 from pathlib import Path
 import json
 
-PATH = Path(__file__).resolve().parents[2] / "Синхронизация версий минусов" / "data" / "cover_decisions.json"
+PATH = Path(__file__).resolve().parents[1] / "data" / "versions" / "cover_decisions.json"
 
 def read_links():
     return json.loads(PATH.read_text(encoding="utf-8")) if PATH.exists() else {}
