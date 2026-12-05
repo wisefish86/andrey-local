@@ -1,4 +1,4 @@
-"""Archive original lyrics and generate managed TXT/LRC sidecars; MP3 read-only."""
+"""Archive original lyrics and generate managed LRC sidecars; MP3 read-only."""
 from __future__ import annotations
 import argparse
 import hashlib
@@ -134,7 +134,9 @@ def main():
     if state["root"] != str(root):
         raise RuntimeError("Реестр относится к другому репертуару")
     managed = state["files"]
-    actions, issues, missing = [], [], []
+    actions, issues, missing, warnings = [], [], [], []
+    resolved_mp3 = set()
+    protected_old = set()
     desired = {}
     seen_mp3 = set()
     def rel(p):
@@ -155,7 +157,9 @@ def main():
         archivedir = folder / "TXT"
         try:
             safe(root, rel(archivedir))
-            originals = [p for p in paths if p.suffix.lower() in EXT and rel(p) not in managed]
+            sidecars = {mp3.with_suffix(".lrc").name.casefold() for mp3 in mp3s}
+            originals = [p for p in paths if p.suffix.lower() in EXT and rel(p) not in managed
+                         and p.name.casefold() not in sidecars]
             if args.mode == "archive":
                 for p in originals:
                     dest = archivedir / p.name
@@ -173,14 +177,41 @@ def main():
             for mp3 in mp3s:
                 seen_mp3.add(rel(mp3))
                 try:
+                    dest = safe(root, rel(mp3.with_suffix(".lrc")))
+                    key = rel(dest)
+                    previous_lyric = decode(dest) if dest.is_file() else ""
+                    # An orphaned managed LRC may be the only surviving copy after a rename.
+                    orphaned = [old for old, record in managed.items()
+                                if Path(old).suffix.lower() == ".lrc"
+                                and Path(old).parent == Path(key).parent
+                                and not safe(root, record["mp3"]).exists()
+                                and safe(root, old).is_file()
+                                and title_key(Path(old).stem) == title_key(mp3.stem)]
                     lyric, source = embedded(load_tags(mp3))
+                    reason = ""
+                    if not plain(lyric) and plain(previous_lyric):
+                        reason = "Встроенная лирика исчезла; сохранён существующий LRC"
+                    elif timed(previous_lyric) and not timed(lyric):
+                        reason = "Синхронная лирика исчезла из MP3; сохранён прежний LRC с метками"
+                    elif plain(previous_lyric) and plain(lyric) and len(plain(lyric)) < len(plain(previous_lyric)) * 0.6:
+                        reason = "Встроенный текст существенно сократился; сохранён прежний LRC для проверки"
+                    if reason:
+                        warnings.append({"file": rel(mp3), "reason": reason, "recovery": key})
+                        protected_old.update(orphaned)
+                        if key in managed and digest(dest.read_bytes()) != managed[key]["sha"]:
+                            warnings.append({"file": key, "reason": "LRC изменён вручную; оставлен без изменений"})
+                        continue
+                    if orphaned and (not plain(lyric) or not timed(lyric)):
+                        protected_old.update(orphaned)
+                        warnings.append({"file": rel(mp3), "reason": "Возможное переименование и потеря синхронной лирики; старые LRC сохранены, проверьте соответствие версии", "recovery": orphaned})
+                        continue
                     if not lyric:
                         lyric, source = archive_text(mp3, archived)
                     if not plain(lyric):
                         missing.append(rel(mp3))
                         note(mp3, "Текст отсутствует: нет пригодной встроенной лирики или архивного текста")
                         continue
-                    for ext, value in ((".txt", plain(lyric)), (".lrc", tidy(lyric))):
+                    for ext, value in ((".lrc", tidy(lyric)),):
                         dest = mp3.with_suffix(ext)
                         key = rel(dest)
                         safe(root, key)
@@ -200,19 +231,50 @@ def main():
             newsha = digest(data)
             oldsha = digest(dest.read_bytes()) if dest.is_file() else None
             if dest.exists() and (key not in managed or oldsha != managed[key]["sha"]):
-                note(dest, "Чужой или вручную изменённый файл; не перезаписываем")
+                if oldsha == newsha:
+                    warnings.append({"file": key, "reason": "Существующий LRC совпадает, но не принадлежит скрипту; оставлен без присвоения"})
+                    resolved_mp3.add(mp3)
+                else:
+                    warnings.append({"file": key, "reason": "Чужой или вручную изменённый LRC; не перезаписываем"})
                 continue
+            resolved_mp3.add(mp3)
             actions.append({"action":"keep" if oldsha == newsha else "write","file":key,"sha":newsha,"oldsha":oldsha,"mp3":mp3,"source":source})
         # Remove stale output only when its associated MP3 is gone, never on a failed lyrics read.
         for key, record in managed.items():
-            if key in desired or safe(root, record["mp3"]).exists():
+            if key in desired or key in protected_old:
                 continue
+            old_mp3 = safe(root, record["mp3"])
+            if any(part.casefold() in excluded for part in Path(key).parts[:-1]):
+                continue
+            if old_mp3.exists():
+                if Path(key).suffix.lower() != ".txt" or record["mp3"] not in resolved_mp3:
+                    continue
+                old_path = safe(root, key)
+                replacement = desired.get(str(Path(key).with_suffix(".lrc").as_posix()))
+                if old_path.is_file() and (not replacement or plain(decode(old_path)) != plain(replacement[0].decode("utf-8"))):
+                    warnings.append({"file": key, "reason": "Старый TXT отличается от LRC; сохранён для проверки"})
+                    continue
+            else:
+                # Retain old text unless an equivalent replacement is planned nearby.
+                old_path = safe(root, key)
+                if old_path.is_file():
+                    old_text = decode(old_path)
+                    replacements = [(data, mp3) for newkey, (data, mp3, source) in desired.items()
+                                    if Path(newkey).parent == Path(key).parent
+                                    and mp3 in resolved_mp3
+                                    and title_key(Path(newkey).stem) == title_key(Path(key).stem)]
+                    if not replacements or not any(
+                        tidy(old_text) == tidy(data.decode("utf-8")) if Path(key).suffix.lower() == ".lrc"
+                        else plain(old_text) == plain(data.decode("utf-8"))
+                        for data, mp3 in replacements):
+                        warnings.append({"file": key, "reason": "MP3 отсутствует; прежний текст сохранён до подтверждения равноценной замены"})
+                        continue
             p = safe(root, key)
             if p.exists() and digest(p.read_bytes()) != record["sha"]:
                 note(p, "Старый текст изменён вручную; не удаляем")
                 continue
             actions.append({"action":"delete","file":key,"sha":record["sha"]})
-    report = {"mode":args.mode,"apply":args.apply,"root":str(root),"actions":actions,"issues":issues,"missing":missing}
+    report = {"mode":args.mode,"apply":args.apply,"root":str(root),"actions":actions,"issues":issues,"missing":missing,"warnings":warnings}
     reportfile = DATA / "reports" / (datetime.now().strftime("%Y%m%d_%H%M%S_%f") + ".json")
     def save_report():
         atomic(reportfile, json.dumps(report, ensure_ascii=False, indent=2).encode("utf-8"))
@@ -256,6 +318,9 @@ def main():
     print("Действия:", dict(Counter(a["action"] for a in actions)))
     print("Без текста:", len(missing))
     print("Ошибок:", len(issues))
+    print("Предупреждений:", len(warnings))
+    for item in warnings:
+        print(f"ПРЕДУПРЕЖДЕНИЕ: {item['file']} — {item['reason']}")
     for item in issues:
         print(f"ОШИБКА: {item.get('file', '')} — {item['reason']}")
     print("Отчёт:", reportfile)
