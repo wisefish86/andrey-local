@@ -263,3 +263,18 @@ def prune_tags(tags: ID3, policy: dict[str, Any]) -> list[str]:
         else:
             tags.delall(key)
     return removed
+
+
+def phone_category(status: str, tags: ID3, categories: dict[str, str],
+                   thematic_subfolders: dict[str, str]) -> str:
+    """Status is authoritative; first configured matching TIT1 adds a subfolder."""
+    category = categories.get(clean(status).casefold(), "")
+    if not category:
+        return ""
+    grouping = {part.strip().casefold()
+                for value in read_text(tags, "TIT1")
+                for part in value.split(";")}
+    for tag, folder in thematic_subfolders.items():
+        if tag.strip().casefold() in grouping:
+            return category + "/" + folder
+    return category

@@ -23,10 +23,8 @@
     "on_status_change": true,
     "status_field_id": "status"
   },
-  "thematic_routing": {
-    "enabled": false,
-    "folder": "06 Тематические",
-    "tag_value": "а-Ситуац",
-    "mode": "instead_of_status"
+  "thematic_subfolders": {
+    "с-НГ": "Новый год",
+    "с-Кавказ": "Кавказ"
   }
 }
