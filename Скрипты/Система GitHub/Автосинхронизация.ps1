@@ -57,6 +57,12 @@ try {
   } else {
     Invoke-Git pull --ff-only origin main
   }
+  # Retire explicitly superseded tool folders; keep all local data in the archive.
+  $cleanup = Join-Path $repoRoot 'Скрипты\Система GitHub\Архивировать-остатки.ps1'
+  if (Test-Path -LiteralPath $cleanup -PathType Leaf) {
+      & $cleanup -RepoRoot $repoRoot -GitExe $git
+  }
+  
   # Update local launch shortcuts after Git sync. Never execute discovered scripts.
   $catalog = Join-Path $repoRoot 'Скрипты\Личные\Система ярлыков в andrey-local\Обновить-ярлыки.ps1'
   if (Test-Path -LiteralPath $catalog -PathType Leaf) {

@@ -33,3 +33,6 @@ __pycache__/
 # Auto-generated launch shortcuts placed beside scripts (manually tracked existing links remain)
 /Скрипты/**/*.lnk
 /*.lnk
+
+# Local state left behind by retired repertoire tools; never upload
+/Скрипты/Пение/Добавление минуса в репертуар/Инструменты репертуара/**/data/

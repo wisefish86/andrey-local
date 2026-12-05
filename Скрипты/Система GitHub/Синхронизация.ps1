@@ -131,6 +131,12 @@ if ($changes.Count) {
     }
 }
 
+# Retire explicitly superseded tool folders; keep all local data in the archive.
+$cleanup = Join-Path $repoRoot 'Скрипты\Система GitHub\Архивировать-остатки.ps1'
+if (Test-Path -LiteralPath $cleanup -PathType Leaf) {
+    & $cleanup -RepoRoot $repoRoot -GitExe $git
+}
+
 # Git does not preserve Hidden/System attributes of desktop.ini.
 try {
     $count = 0
