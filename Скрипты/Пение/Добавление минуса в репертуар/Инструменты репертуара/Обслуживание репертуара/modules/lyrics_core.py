@@ -158,6 +158,22 @@ def inspect_file(path: Path):
     text_diff = [x[1] for x in s] != [x[1] for x in u]
     time_diff = [x[0] for x in s] != [x[0] for x in u]
     kinds = " и ".join(x for x, yes in (("текст", text_diff), ("тайминг", time_diff)) if yes)
-    return Entry(path, "Конфликт", f"Различается: {kinds}", sylts, uslts, s, u)
+    examples = []
+    for index in range(max(len(s), len(u))):
+        left = s[index] if index < len(s) else None
+        right = u[index] if index < len(u) else None
+        if left == right:
+            continue
+        def display(line):
+            if line is None:
+                return "нет строки"
+            minute, rest = divmod(line[0], 60000)
+            second, millis = divmod(rest, 1000)
+            return f"[{minute:02d}:{second:02d}.{millis:03d}]{line[1][:75]}"
+        examples.append(f"строка {index + 1}: SYLT «{display(left)}» / USLT «{display(right)}»")
+        if len(examples) >= 3:
+            break
+    detail = f"Различается: {kinds}; " + " | ".join(examples)
+    return Entry(path, "Конфликт", detail, sylts, uslts, s, u)
 
 
