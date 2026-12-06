@@ -62,7 +62,7 @@ def canonical_lrc(text: str):
     """
     parsed = parse_lrc(text)
     if parsed is None:
-        chunks = re.split(r";\\s*(?=\\[\\d+:\\d{1,2}(?:[.:]\\d{1,3})?\\])", text)
+        chunks = re.split(r";\s*(?=\[\d+:\d{1,2}(?:[.:]\d{1,3})?\])", text)
         if len(chunks) < 2:
             return None
         values = [parse_lrc(chunk.strip()) for chunk in chunks]
