@@ -90,6 +90,47 @@ def has_lrc_timestamps(text: str):
     return False
 
 
+def strip_initial_empty_zero(lines):
+    if lines is None:
+        return None
+    i = 0
+    while i < len(lines) and lines[i][0] == 0 and not lines[i][1].strip():
+        i += 1
+    return lines[i:]
+
+
+def zero_only(old, new):
+    return bool(old and new and old != new and strip_initial_empty_zero(old) == new
+                and any(text.strip() for _, text in new))
+
+
+def initial_zero_repair(path, tags):
+    """Use the exact sibling LRC to confirm a safe prefix-only repair."""
+    sylts = tags.getall("SYLT")
+    uslts = [f for f in tags.getall("USLT") if f.text.strip()]
+    if any(f.format != 2 or f.type != 1 for f in sylts):
+        return None
+    timed = [f for f in uslts if has_lrc_timestamps(f.text)]
+    values = [sylt_lines(f) for f in sylts] + [canonical_lrc(f.text) for f in timed]
+    if not any(v and strip_initial_empty_zero(v) != v for v in values):
+        return None
+    sidecar = path.with_suffix(".lrc")
+    if not sidecar.is_file() or sidecar.is_symlink():
+        return Entry(path, "Конфликт", "Пустые начальные нулевые метки: нет соседнего LRC для проверки")
+    raw = sidecar.read_bytes()
+    try:
+        text = raw.decode("utf-16") if raw.startswith((b"\\xff\\xfe", b"\\xfe\\xff")) else raw.decode("utf-8-sig")
+    except UnicodeError:
+        text = raw.decode("cp1251")
+    target = strip_initial_empty_zero(parse_lrc(text))
+    if (not target or not any(t.strip() for _, t in target)
+            or any(v is None or strip_initial_empty_zero(v) != target for v in values)
+            or has_duplicate_empty_zero(target)):
+        return Entry(path, "Конфликт", "Пустые начальные нулевые метки: остальной текст или тайминг не совпадает с соседним LRC")
+    return Entry(path, "Удаление нулевых меток", "Удалить пустые начальные нулевые метки по соседнему LRC",
+                 sylts, timed, target, target)
+
+
 def has_duplicate_empty_zero(lines):
     """Две и более пустые метки [00:00.000] считаются ошибочной заглушкой."""
     return bool(lines) and sum(1 for ms, text in lines if ms == 0 and not text.strip()) >= 2
@@ -125,6 +166,9 @@ def inspect_file(path: Path):
         tags = ID3(path)
     except ID3NoHeaderError:
         return Entry(path, "Нет SYLT", "В файле нет ID3")
+    repair = initial_zero_repair(path, tags)
+    if repair is not None:
+        return repair
     sylts = tags.getall("SYLT")
     uslts = [x for x in tags.getall("USLT") if x.text.strip()]
     if not sylts:

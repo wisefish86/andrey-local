@@ -7,7 +7,7 @@ import hashlib
 from datetime import datetime
 from mutagen.id3 import ID3
 from pathlib import Path
-from lyrics_core import inspect_file
+from lyrics_core import inspect_file, to_lrc, initial_zero_repair, sylt_lines, canonical_lrc, has_lrc_timestamps
 from repertoire_walk import excluded_names, walk_repertoire, marked_mp3s
 
 def main():
@@ -23,6 +23,8 @@ def main():
     report = {"issues": [], "warnings": [], "checked": 0,
               "planned_counts":{"Проверено MP3":0,"Обновление вокальных пометок":0},
               "completed_counts":{"Обновление вокальных пометок":0}}
+    for key in ("planned_counts", "completed_counts"):
+        report[key]["Удаление пустых начальных меток"] = 0
     backup_root = Path(__file__).resolve().parents[1] / "data" / "lyrics_backups" / datetime.now().strftime("%Y%m%d_%H%M%S_%f")
     for folder, names in walk_repertoire(root, excluded):
         for path in marked_mp3s(folder, names, cfg["filename_marker"]):
@@ -30,8 +32,10 @@ def main():
             rel = path.relative_to(root).as_posix()
             try:
                 entry = inspect_file(path)
-                if entry.status == "Обновление пометок":
-                    report["planned_counts"]["Обновление вокальных пометок"] += 1
+                if entry.status in {"Обновление пометок", "Удаление нулевых меток"}:
+                    zero = entry.status == "Удаление нулевых меток"
+                    counter = "Удаление пустых начальных меток" if zero else "Обновление вокальных пометок"
+                    report["planned_counts"][counter] += 1
                     if args.apply:
                         tags = ID3(path)
                         # Reinspect to avoid writing a stale decision.
@@ -50,14 +54,24 @@ def main():
                         try:
                             for frame in tags.getall("SYLT"):
                                 frame.text = [(text, ms) for ms, text in entry.uslt_lines]
+                            if zero:
+                                for frame in tags.getall("USLT"):
+                                    if has_lrc_timestamps(frame.text):
+                                        frame.text = to_lrc(entry.uslt_lines)
                             tags.save(path, v2_version=tags.version[1] if tags.version[1] in (3,4) else 4)
                             verified = inspect_file(path)
-                            if verified.status != "Совпадает" or verified.sylt_lines != entry.uslt_lines:
+                            if zero:
+                                saved = ID3(path)
+                                values = [sylt_lines(f) for f in saved.getall("SYLT")]
+                                values += [canonical_lrc(f.text) for f in saved.getall("USLT") if has_lrc_timestamps(f.text)]
+                                if not values or any(v != entry.uslt_lines for v in values):
+                                    raise RuntimeError("Проверка удаления нулевых меток не пройдена")
+                            elif verified.status != "Совпадает" or verified.sylt_lines != entry.uslt_lines:
                                 raise RuntimeError("Проверка обновлённого SYLT не пройдена")
                         except Exception:
                             shutil.copy2(backup, path)
                             raise
-                        report["completed_counts"]["Обновление вокальных пометок"] += 1
+                        report["completed_counts"][counter] += 1
                 elif entry.status in {"Конфликт", "Без USLT"}:
                     report["warnings"].append({"file":rel,"reason":entry.detail})
             except Exception as exc:

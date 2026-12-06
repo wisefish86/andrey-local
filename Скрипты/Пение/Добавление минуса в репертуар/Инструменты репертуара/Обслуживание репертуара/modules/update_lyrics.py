@@ -11,7 +11,7 @@ import shutil
 import subprocess
 from html_report import render_report
 from lyric_compare import compare
-from lyrics_core import canonical_lrc, caret_only
+from lyrics_core import canonical_lrc, caret_only, zero_only, parse_lrc
 from repertoire_walk import excluded_names, walk_repertoire, marked_mp3s
 from collections import Counter
 from datetime import datetime
@@ -380,7 +380,8 @@ def main():
             oldsha = digest(dest.read_bytes()) if dest.is_file() else None
             if dest.is_file():
                 difference = compare(decode(dest), data.decode("utf-8"))
-                if difference is None:
+                zero_update = zero_only(parse_lrc(decode(dest)), parse_lrc(data.decode("utf-8")))
+                if difference is None and not zero_update:
                     # Do not rewrite formatting or adopt a byte hash that was not read.
                     diagnostics["matching_existing_lrc"] += 1
                     resolved_mp3.add(mp3)
@@ -392,7 +393,7 @@ def main():
                 # update from embedded lyrics, including previously unowned LRC.
                 annotation_update = caret_only(canonical_lrc(decode(dest)),
                                                canonical_lrc(data.decode("utf-8")))
-                if not annotation_update and (key not in managed or oldsha != managed[key]["sha"]):
+                if not (annotation_update or zero_update) and (key not in managed or oldsha != managed[key]["sha"]):
                     reason = ("Различаются временные метки" if difference["kind"] == "timing"
                               else "Различается текст песни")
                     warnings.append({"file":key,"reason":reason+"; существующий LRC сохранён",
