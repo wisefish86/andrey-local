@@ -11,6 +11,7 @@ import shutil
 import subprocess
 from html_report import render_report
 from lyric_compare import compare
+from mutagen.id3 import ID3, ID3NoHeaderError, USLT
 from lyrics_core import canonical_lrc, zero_only, parse_lrc, authoritative_sylt, to_lrc
 from repertoire_walk import excluded_names, walk_repertoire, marked_mp3s
 from collections import Counter
@@ -274,42 +275,63 @@ def main():
                 try:
                     if not audio:
                         raise ValueError("Нет плюсовок")
-                    if not texts:
-                        raise ValueError("Нет текста песни")
                     raw_by_file = {q: decode(local[q]) for q in texts}
                     normalized = {q: tidy(plain(raw)) for q, raw in raw_by_file.items()}
-                    if any(not value for value in normalized.values()):
-                        raise ValueError("Есть пустой текст")
                     def pairing_key(p):
-                        name = re.sub(r"\\s*\\(minus\\)\\s*$", "", p.stem, flags=re.I)
-                        return tuple(w for w in re.findall(r"[^\\W_]+", name.casefold())
+                        name = re.sub(r"\s*\(minus\)\s*$", "", p.stem, flags=re.I)
+                        return tuple(w for w in re.findall(r"[^\W_]+", name.casefold())
                                      if w not in {"it", "s"})
-                    destinations = {safe(root, rel(song.with_suffix(".lrc"))) for song in audio}
+                    destinations = {safe(root, rel(song.with_suffix(".txt"))) for song in audio}
                     if len({str(q).casefold() for q in destinations}) != len(audio):
                         raise ValueError("Совпадают имена плюсовок")
                     pending, used = [], {}
                     for song in sorted(audio):
-                        dest = safe(root, rel(song.with_suffix(".lrc")))
-                        existing = next((q for q in texts if q.name.casefold() == dest.name.casefold()), None)
-                        if existing is not None:
-                            # Already paired LRC may have valid version-specific timing.
-                            continue
+                        dest = safe(root, rel(song.with_suffix(".txt")))
                         exact = [q for q in texts if q.stem.casefold() == song.stem.casefold()]
-                        matched = exact or [q for q in texts if pairing_key(q) == pairing_key(song)]
+                        txt = [q for q in exact if q.suffix.lower() == ".txt"]
+                        matched = txt or exact or [q for q in texts if pairing_key(q) == pairing_key(song)]
                         candidates = matched or texts
-                        if len({normalized[q] for q in candidates}) != 1:
-                            raise ValueError("Нет однозначного текста для " + song.name)
-                        original = candidates[0]
-                        # Retain exact-match timing; for shared or renamed texts
-                        # use plain lyrics, never timing of another arrangement.
-                        raw = raw_by_file[original] if original in exact else normalized[original]
-                        data = raw.encode("utf-8")
-                        if dest.exists() or dest in local or linked(dest):
-                            raise ValueError("Одноимённый LRC уже существует")
-                        pending.append({"action":"plus_write","file":rel(dest),"sha":digest(data),
-                                        "text":raw,"sources":[rel(original)]})
-                        used.setdefault(original, []).append({"file":rel(dest),"sha":digest(data)})
-                    # Archive originals instead of deleting timed information.
+                        original = None
+                        try:
+                            tags = ID3(local[song])
+                        except ID3NoHeaderError:
+                            tags = ID3()
+                        if candidates:
+                            if any(not normalized[q] for q in candidates) or len({normalized[q] for q in candidates}) != 1:
+                                raise ValueError("Нет однозначного текста для " + song.name)
+                            original = candidates[0]
+                            raw = normalized[original]
+                        else:
+                            raw = choose([plain(f.text) for f in tags.getall("USLT")])
+                            if not raw:
+                                raise ValueError("Нет текста песни: " + song.name)
+                        data = (raw + "\n").encode("utf-8")
+                        existing = next((q for q in texts if q.name.casefold() == dest.name.casefold()), None)
+                        oldsha = digest(local[existing].read_bytes()) if existing else None
+                        # Preserve unchanged TXT formatting/encoding when its plain
+                        # content already matches and contains no timing metadata.
+                        if existing and not timed(raw_by_file[existing]) and tidy(raw_by_file[existing]) == raw:
+                            sha = oldsha
+                        else:
+                            sha = digest(data)
+                            pending.append({"action":"plus_write","file":rel(dest),"sha":sha,
+                                            "oldsha":oldsha,"text":data.decode("utf-8")})
+                        check = {"file":rel(dest),"sha":sha}
+                        frames = tags.getall("USLT")
+                        if not frames or any(tidy(f.text) != raw for f in frames):
+                            pending.append({"action":"plus_embed","file":rel(song),
+                                            "text":raw,"txt":check,
+                                            "oldsha":digest(local[song].read_bytes())})
+                        if original is not None and original not in destinations:
+                            used.setdefault(original, []).append(check)
+                        # Retire matching legacy LRC only if its text agrees;
+                        # preserve differing LRC as an unresolved alternate.
+                        for q in exact:
+                            if q.suffix.lower() == ".lrc" and normalized[q] == raw and q != original:
+                                used.setdefault(q, []).append(check)
+                        for q in exact:
+                            if q.suffix.lower() == ".lrc" and normalized[q] != raw:
+                                warnings.append({"file":rel(q),"reason":"Старый LRC отличается от основного TXT; сохранён"})
                     for q, checks in used.items():
                         if q in destinations:
                             continue
@@ -441,7 +463,7 @@ def main():
     # Local lyrics problems must not prevent safe writes elsewhere.
     # Keep destructive cleanup disabled whenever the scan is incomplete.
     # Move sources before converting; all writes precede cleanup of old minus files.
-    order = {"archive": 0, "plus_write": 1, "plus_convert_cleanup": 2, "write": 3, "keep": 3, "delete": 4}
+    order = {"archive": 0, "plus_write": 1, "plus_embed": 2, "plus_convert_cleanup": 3, "write": 4, "keep": 4, "delete": 5}
     actions.sort(key=lambda a: order[a["action"]])
     planned_counts = dict(Counter(a["action"] for a in actions))
     blocked = bool(issues) and (args.mode == "archive" or not seen_mp3)
@@ -476,12 +498,48 @@ def main():
                         raise RuntimeError("Контрольная сумма архива не совпала")
                     p.unlink()
                 elif kind == "plus_write":
-                    if p.exists() or linked(p):
-                        raise RuntimeError("LRC плюсовки появился после планирования")
+                    current = digest(p.read_bytes()) if p.is_file() else None
+                    if linked(p) or current != a["oldsha"]:
+                        raise RuntimeError("TXT плюсовки изменился после планирования")
                     data = a["text"].encode("utf-8")
                     if digest(data) != a["sha"]:
                         raise RuntimeError("Контрольная сумма текста плюсовки не совпала")
+                    if current is not None:
+                        backup = DATA / "plus_lyrics_backups" / backup_stamp / a["file"]
+                        backup.parent.mkdir(parents=True, exist_ok=True)
+                        with backup.open("xb") as stream:
+                            stream.write(p.read_bytes())
+                        if digest(backup.read_bytes()) != current:
+                            raise RuntimeError("Резервная копия TXT не совпала")
                     atomic(p, data)
+                elif kind == "plus_embed":
+                    txt = safe(root, a["txt"]["file"])
+                    if digest(txt.read_bytes()) != a["txt"]["sha"] or digest(p.read_bytes()) != a["oldsha"]:
+                        raise RuntimeError("Плюсовка или её TXT изменились после планирования")
+                    backup = DATA / "plus_mp3_backups" / backup_stamp / a["file"]
+                    backup.parent.mkdir(parents=True, exist_ok=True)
+                    with backup.open("xb") as stream:
+                        stream.write(p.read_bytes())
+                    if digest(backup.read_bytes()) != a["oldsha"]:
+                        raise RuntimeError("Резервная копия MP3 не совпала")
+                    try:
+                        try:
+                            tags = ID3(p)
+                        except ID3NoHeaderError:
+                            tags = ID3()
+                        frames = tags.getall("USLT")
+                        if frames:
+                            for frame in frames:
+                                frame.text = a["text"]
+                        else:
+                            tags.add(USLT(encoding=3, lang="und", desc="", text=a["text"]))
+                        tags.save(p, v2_version=tags.version[1] if tags.version[1] in (3,4) else 4)
+                        verified = ID3(p).getall("USLT")
+                        if not verified or any(tidy(f.text) != a["text"] for f in verified):
+                            raise RuntimeError("Встроенная лирика плюсовки не прошла проверку")
+                    except Exception:
+                        shutil.copy2(backup, p)
+                        raise
                 elif kind == "plus_convert_cleanup":
                     checks = a.get("replacements") or [{"file":a["replacement"],"sha":a["replacement_sha"]}]
                     for check in checks:
