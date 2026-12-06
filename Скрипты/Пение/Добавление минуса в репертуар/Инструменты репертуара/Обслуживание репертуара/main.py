@@ -14,6 +14,7 @@ HERE = Path(__file__).resolve().parent
 MODULES = HERE / "modules"
 sys.path.insert(0,str(MODULES))
 from html_report import render_report
+from report_diagnostics import deduplicate_diagnostics
 from update_lyrics import atomic, open_chrome
 CONFIG = HERE / "config.json"
 DATA = HERE / "data"
@@ -140,6 +141,7 @@ def run(args):
                 else:
                     report["stages"].append({"name":"Распределение для телефона","status":"skipped",
                                              "summary":{"Причина":"Ошибки исходного репертуара; копии не изменены"}})
+    deduplicate_diagnostics(report)
     report["completed"]=not report["issues"]
     j=run_dir/"report.json"
     h=run_dir/"report.html"
