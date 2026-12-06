@@ -165,17 +165,47 @@ def authoritative_sylt(tags):
     frames = tags.getall("SYLT")
     if not frames:
         return None
-    if any(f.format != 2 or f.type != 1 or not f.text for f in frames):
-        raise ValueError("SYLT пуст или имеет неподдерживаемый формат")
-    values = [strip_initial_empty_zero(sylt_lines(f)) for f in frames]
-    target = values[0]
-    if (not target or not any(t.strip() for _, t in target)
-            or any(v != target for v in values)
-            or any(ms < 0 for ms, _ in target)
-            or any(a[0] > b[0] for a, b in zip(target, target[1:]))
-            or has_duplicate_empty_zero(target)):
-        raise ValueError("SYLT неоднозначен или повреждён")
-    return target
+    values = []
+    for index, frame in enumerate(frames, 1):
+        if frame.format != 2 or frame.type != 1:
+            raise ValueError(f"SYLT №{index}: неподдерживаемый формат времени ({frame.format}) или тип ({frame.type})")
+        if not frame.text:
+            raise ValueError(f"SYLT №{index}: отсутствуют строки")
+        original = sylt_lines(frame)
+        target = strip_initial_empty_zero(original)
+        if not target or not any(t.strip() for _, t in target):
+            raise ValueError(f"SYLT №{index}: отсутствует непустой текст песни")
+        prefix = len(original) - len(target)
+        def show(line):
+            return to_lrc([line])
+        problems = []
+        for i, line in enumerate(target):
+            number = prefix + i + 1
+            if line[0] < 0:
+                problems.append(f"строка {number}: отрицательная метка {line[0]} мс, «{line[1]}»")
+            if i and target[i-1][0] > line[0]:
+                problems.append(f"строка {number-1}: «{show(target[i-1])}» → строка {number}: «{show(line)}»")
+        if problems:
+            raise ValueError(f"SYLT №{index}: нарушен хронологический порядок или недопустимое время; "
+                             + " | ".join(problems) + "; требуется ручное исправление")
+        zeros = [str(prefix+i+1) for i, (ms, t) in enumerate(target) if ms == 0 and not t.strip()]
+        if len(zeros) >= 2:
+            raise ValueError(f"SYLT №{index}: повторные пустые нулевые метки вне начала; строки " + ", ".join(zeros))
+        values.append(target)
+    for index, value in enumerate(values[1:], 2):
+        if value != values[0]:
+            differences = []
+            for i in range(max(len(values[0]), len(value))):
+                a = values[0][i] if i < len(values[0]) else None
+                b = value[i] if i < len(value) else None
+                if a != b:
+                    differences.append(f"строка {i+1} после удаления начальных пустых меток: "
+                                       f"SYLT №1 «{show(a) if a is not None else 'нет строки'}» / "
+                                       f"SYLT №{index} «{show(b) if b is not None else 'нет строки'}»")
+                    if len(differences) == 3:
+                        break
+            raise ValueError(f"Различаются кадры SYLT №1 и №{index}; " + " | ".join(differences))
+    return values[0]
 
 
 def inspect_file(path: Path):
