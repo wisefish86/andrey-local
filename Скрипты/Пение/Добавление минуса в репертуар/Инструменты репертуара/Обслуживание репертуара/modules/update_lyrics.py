@@ -266,33 +266,56 @@ def main():
                 archived.extend(local[q] for q in texts)
                 if not audio and not texts:
                     continue
-                # Multiple already resolved pairs are valid, not a conflict.
-                paired = {q.with_suffix(".lrc").name.casefold() for q in audio}
-                if audio and len(audio) == len(texts) and {q.name.casefold() for q in texts} == paired:
-                    if all(plain(decode(local[q])) for q in texts):
-                        continue
-                if len(audio) != 1 or len(texts) != 1:
-                    warnings.append({"file":rel(pf),"reason":"Требуется ручной разбор: нужна ровно одна плюсовка и один текст","pluses":[q.name for q in audio],"texts":[q.name for q in texts]})
-                    continue
                 try:
-                    song, original = audio[0], texts[0]
-                    dest = safe(root, rel(song.with_suffix(".lrc")))
-                    if dest == original:
-                        continue
-                    if dest.exists() or dest in local:
-                        raise ValueError("Одноимённый LRC уже существует")
-                    raw = decode(local[original])
-                    if not plain(raw):
-                        raise ValueError("Исходный текст пуст")
-                    if timed(raw):
-                        raise ValueError("Исходный текст содержит временные метки; требуется ручная проверка")
+                    if not audio:
+                        raise ValueError("Нет плюсовок")
+                    if not texts:
+                        raise ValueError("Нет текста песни")
+                    # All versions in this directory share one plain lyric.
+                    # Existing matching sidecars are valid; never overwrite a
+                    # different text or copy arrangement-specific timestamps.
+                    raw_by_file = {q: decode(local[q]) for q in texts}
+                    normalized = {q: tidy(plain(raw)) for q, raw in raw_by_file.items()}
+                    if any(not value for value in normalized.values()):
+                        raise ValueError("Есть пустой текст")
+                    if any(timed(raw) for raw in raw_by_file.values()):
+                        raise ValueError("Есть текст с временными метками; требуется проверить версию")
+                    if len(set(normalized.values())) != 1:
+                        raise ValueError("Несколько различающихся текстов песни")
+                    destinations = {safe(root, rel(song.with_suffix(".lrc"))) for song in audio}
+                    existing = {str(q).casefold(): q for q in texts}
+                    if len({str(q).casefold() for q in destinations}) != len(audio):
+                        raise ValueError("Совпадают имена плюсовок")
+                    # Prefer an already paired LRC, otherwise use one original.
+                    original = next((q for q in texts if q in destinations), texts[0])
+                    raw = raw_by_file[original]
                     data = raw.encode("utf-8")
-                    actions.append({"action":"plus_write","file":rel(dest),"sha":digest(data),
-                                    "text":raw,"sources":[rel(original)]})
-                    actions.append({"action":"plus_convert_cleanup","file":rel(original),"sha":digest(local[original].read_bytes()),
-                                    "replacement":rel(dest),"replacement_sha":digest(data)})
+                    pending = []
+                    for dest in sorted(destinations):
+                        if str(dest).casefold() in existing:
+                            continue
+                        if dest.exists() or dest in local or linked(dest):
+                            raise ValueError("Одноимённый LRC уже существует")
+                        pending.append({"action":"plus_write","file":rel(dest),"sha":digest(data),
+                                        "text":raw,"sources":[rel(original)]})
+                    # Remove a redundant original only after ALL matching
+                    # sidecars have been verified. Keep other originals if
+                    # their bytes differ, even when normalized text agrees.
+                    checks = [{"file":rel(dest),
+                               "sha":digest(local[existing[str(dest).casefold()]].read_bytes())
+                               if str(dest).casefold() in existing else digest(data)}
+                              for dest in sorted(destinations)]
+                    for q in texts:
+                        if str(q).casefold() in {str(x).casefold() for x in destinations}:
+                            continue
+                        if q != original and raw_by_file[q] != raw:
+                            continue
+                        pending.append({"action":"plus_convert_cleanup","file":rel(q),
+                                        "sha":digest(local[q].read_bytes()),"replacements":checks})
+                    actions.extend(pending)
                 except Exception as exc:
-                    warnings.append({"file":rel(pf),"reason":"Неоднозначные тексты плюсовки: "+str(exc),"texts":[q.name for q in texts]})
+                    warnings.append({"file":rel(pf),"reason":"Требуется ручной разбор: "+str(exc),
+                                     "pluses":[q.name for q in audio],"texts":[q.name for q in texts]})
             archived.extend(q for q in originals if q not in moved_sources and q.suffix.lower() == ".txt")
             for mp3 in mp3s:
                 seen_mp3.add(rel(mp3))
@@ -457,9 +480,13 @@ def main():
                         raise RuntimeError("Контрольная сумма текста плюсовки не совпала")
                     atomic(p, data)
                 elif kind == "plus_convert_cleanup":
-                    replacement = safe(root, a["replacement"])
-                    if not replacement.is_file() or digest(replacement.read_bytes()) != a["replacement_sha"] or digest(p.read_bytes()) != a["sha"]:
-                        raise RuntimeError("Не подтверждена сохранность исходного текста")
+                    checks = a.get("replacements") or [{"file":a["replacement"],"sha":a["replacement_sha"]}]
+                    for check in checks:
+                        replacement = safe(root, check["file"])
+                        if not replacement.is_file() or digest(replacement.read_bytes()) != check["sha"]:
+                            raise RuntimeError("Не подтверждена сохранность всех LRC плюсовок")
+                    if digest(p.read_bytes()) != a["sha"]:
+                        raise RuntimeError("Исходный текст изменился")
                     p.unlink()
                 elif kind in {"write","keep"}:
                     current = digest(p.read_bytes()) if p.is_file() else None
