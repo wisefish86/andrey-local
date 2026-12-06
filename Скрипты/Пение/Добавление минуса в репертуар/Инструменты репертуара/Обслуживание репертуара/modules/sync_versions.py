@@ -99,7 +99,8 @@ def song_folder_info(folder: Path, separator: str = SEPARATOR):
     return title, artist, base, variant
 
 
-def version_song_folders(library: Path, marker: str = MARKER):
+def version_song_folders(library: Path, marker: str = MARKER,
+                         separator: str = SEPARATOR):
     """Song folders at ANY depth, except maintenance exclusions and symlinks.
 
     The editor and automated version stage share this source of candidates.
@@ -107,7 +108,7 @@ def version_song_folders(library: Path, marker: str = MARKER):
     cfg = json.loads(MAINTENANCE_CONFIG.read_text(encoding="utf-8-sig"))
     excluded = excluded_names(cfg)
     for folder, filenames in walk_repertoire(library, excluded):
-        if folder == library or song_folder_info(folder) is None:
+        if folder == library or song_folder_info(folder, separator) is None:
             continue
         tracks = marked_mp3s(folder, filenames, marker)
         if tracks:
@@ -119,7 +120,7 @@ def cross_folder_suggestions(library: Path, marker: str = MARKER,
     """Report candidates only. Never use fuzzy matches to rewrite ID3."""
     from collections import defaultdict
     groups = defaultdict(list)
-    for folder, files in version_song_folders(library, marker):
+    for folder, files in version_song_folders(library, marker, separator):
         info = song_folder_info(folder, separator)
         if info is None:
             continue
@@ -153,7 +154,7 @@ def duplicate_title_targets(library: Path, marker: str = MARKER,
     """Distinguish unqualified originals sharing a title across performers."""
     from collections import defaultdict
     groups = defaultdict(list)
-    for folder, _files in version_song_folders(library, marker):
+    for folder, _files in version_song_folders(library, marker, separator):
         info = song_folder_info(folder, separator)
         if info is None:
             continue
@@ -173,10 +174,14 @@ def planned_folders(library: Path, marker: str = MARKER, separator: str = SEPARA
     result = []
     duplicate_targets = duplicate_title_targets(library, marker, separator)
     pending_covers = {v["version"]["folder"]: v for v in cross_folder_suggestions(library, marker, separator)}
-    for folder, files in version_song_folders(library, marker):
+    for folder, files in version_song_folders(library, marker, separator):
         forced = duplicate_targets.get(str(folder))
         if len(files) < 2 and not forced:
-            if not files or not legacy_work_tag(ID3(files[0])):
+            try:
+                if not files or not legacy_work_tag(ID3(files[0])):
+                    continue
+            except Exception as exc:
+                result.append({"folder":str(folder),"status":"error","error":str(exc),"changes":[]})
                 continue
         if str(folder) in pending_covers:
             option = pending_covers[str(folder)]
