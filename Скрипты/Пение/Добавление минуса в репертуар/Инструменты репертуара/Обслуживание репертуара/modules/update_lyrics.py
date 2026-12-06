@@ -267,6 +267,10 @@ def main():
                 archived.extend(local[q] for q in texts)
                 if not audio and not texts:
                     continue
+                if len(audio) > 1:
+                    warnings.append({"file":rel(pf),
+                                     "reason":f"Несколько плюсовок ({len(audio)}): проверьте, нет ли среди них минусовки без маркера; обработка продолжается",
+                                     "pluses":[q.name for q in sorted(audio)]})
                 try:
                     if not audio:
                         raise ValueError("Нет плюсовок")
