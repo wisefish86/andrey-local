@@ -26,6 +26,8 @@ STAMP = re.compile(r"\[(\d+):([0-5]?\d)(?:[.:](\d{1,3}))?\]")
 META = re.compile(r"^\s*\[(?:ar|al|ti|au|by|offset|re|ve|length):.*\]\s*$", re.I)
 EXT = {".txt", ".lrc"}
 BACKUP_DIR = "Лирика — бэкап"
+VIDEO_DIR = "Video"
+VIDEO_EXT = {".mp4", ".webm", ".mkv", ".avi", ".mov", ".m4v", ".wmv"}
 
 def digest(data):
     return hashlib.sha256(data).hexdigest()
@@ -159,7 +161,7 @@ def main():
     if not root.is_dir():
         parser.error("Репертуар не найден")
     marker = cfg["filename_marker"]
-    excluded = {x.casefold() for x in cfg["excluded_folders"]} | {"txt", "+", BACKUP_DIR.casefold()}
+    excluded = {x.casefold() for x in cfg["excluded_folders"]} | {"txt", "+", VIDEO_DIR.casefold(), BACKUP_DIR.casefold()}
     legacy_dirs = set()
     statefile = DATA / "manifests" / (digest(str(root).casefold().encode())[:24] + ".json")
     legacy_state = LEGACY_DATA / "manifests" / statefile.name
@@ -217,6 +219,8 @@ def main():
                 moves += [(p, plusdir / p.name) for p in originals]
                 moves += [(p, plusdir / p.name) for p in paths
                           if p.suffix.lower() == ".mp3" and marker not in p.name]
+                moves += [(p, folder / VIDEO_DIR / p.name) for p in paths
+                          if p.suffix.casefold() in VIDEO_EXT]
                 # Also identify old backups already migrated by an earlier release:
                 # only explicit TXT.lrc or clearly named backup files, never a paired LRC.
                 if plusdir.is_dir():
@@ -230,11 +234,12 @@ def main():
                 for p, dest in moves:
                     safe(root, rel(dest))
                     if dest.exists() or linked(dest) or rel(dest).casefold() in reserved:
-                        warnings.append({"file": rel(p), "reason": "Конфликт переноса в +; исходник оставлен", "dest": rel(dest)})
+                        warnings.append({"file": rel(p), "reason": "Конфликт переноса; исходник оставлен", "dest": rel(dest)})
                         continue
                     reserved.add(rel(dest).casefold())
                     actions.append({"action":"archive","file":rel(p),"dest":rel(dest),"sha":digest(p.read_bytes())})
-                    virtual[dest] = p
+                    if dest.is_relative_to(plusdir):
+                        virtual[dest] = p
                     moved_sources.add(p)
                 if args.mode == "archive":
                     continue
