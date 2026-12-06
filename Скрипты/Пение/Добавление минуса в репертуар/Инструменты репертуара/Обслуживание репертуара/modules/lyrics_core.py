@@ -53,6 +53,31 @@ def parse_lrc(text: str):
     return normalized(result) if result and not bad_nonempty else None
 
 
+
+def canonical_lrc(text: str):
+    """Recognize only byte-content-equivalent repeated LRC blocks in USLT.
+
+    Some tag editors append a second identical LRC sequence after '; '.
+    Do not mask malformed lyrics, changed words or changed timestamps.
+    """
+    parsed = parse_lrc(text)
+    if parsed is None:
+        chunks = re.split(r";\\s*(?=\\[\\d+:\\d{1,2}(?:[.:]\\d{1,3})?\\])", text)
+        if len(chunks) < 2:
+            return None
+        values = [parse_lrc(chunk.strip()) for chunk in chunks]
+        if any(value is None for value in values) or any(value != values[0] for value in values[1:]):
+            return None
+        parsed = values[0]
+    # Already-valid USLT may also contain repeated full timed sequences.
+    for size in range(1, len(parsed) // 2 + 1):
+        if len(parsed) % size == 0:
+            base = parsed[:size]
+            if all(parsed[i:i + size] == base for i in range(size, len(parsed), size)):
+                return base
+    return parsed
+
+
 def has_lrc_timestamps(text: str):
     """Есть ли хотя бы одна поддерживаемая временная метка в квадратных скобках."""
     for raw in text.replace("\r", "").split("\n"):
@@ -96,9 +121,9 @@ def inspect_file(path: Path):
         if not timed_uslts:
             detail = "Обычная лирика без таймкодов — это нормально" if uslts else "Лирики нет"
             return Entry(path, "Нет SYLT", detail, sylts, uslts)
-        parsed = unique_nonempty([parse_lrc(x.text) for x in timed_uslts])
-        invalid = any(parse_lrc(x.text) is None for x in timed_uslts)
-        if any(has_duplicate_empty_zero(parse_lrc(x.text)) for x in timed_uslts):
+        parsed = unique_nonempty([canonical_lrc(x.text) for x in timed_uslts])
+        invalid = any(canonical_lrc(x.text) is None for x in timed_uslts)
+        if any(has_duplicate_empty_zero(canonical_lrc(x.text)) for x in timed_uslts):
             shown = parsed[0] if len(parsed) == 1 else None
             return Entry(path, "Конфликт", "USLT содержит повторяющуюся пустую метку [00:00.000]", sylts, uslts, None, shown)
         if invalid or len(parsed) != 1:
@@ -106,10 +131,10 @@ def inspect_file(path: Path):
         return Entry(path, "Совпадает", "Валидная синхронная лирика в USLT", sylts, uslts, None, parsed[0])
 
     s_values = unique_nonempty([sylt_lines(x) for x in sylts if x.text])
-    u_values = unique_nonempty([parse_lrc(x.text) for x in uslts])
-    invalid_uslt = any(parse_lrc(x.text) is None for x in uslts)
+    u_values = unique_nonempty([canonical_lrc(x.text) for x in uslts])
+    invalid_uslt = any(canonical_lrc(x.text) is None for x in uslts)
     bad_sylt_zero = any(has_duplicate_empty_zero(sylt_lines(x)) for x in sylts if x.text)
-    bad_uslt_zero = any(has_duplicate_empty_zero(parse_lrc(x.text)) for x in uslts)
+    bad_uslt_zero = any(has_duplicate_empty_zero(canonical_lrc(x.text)) for x in uslts)
     if bad_sylt_zero or bad_uslt_zero:
         sides = " и ".join(name for name, bad in (("SYLT", bad_sylt_zero), ("USLT", bad_uslt_zero)) if bad)
         return Entry(
