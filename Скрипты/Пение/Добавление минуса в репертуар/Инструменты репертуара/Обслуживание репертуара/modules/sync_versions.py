@@ -27,9 +27,14 @@ MARKER = "֎"
 SEPARATOR = "_____"
 
 
+def version_values(tags: ID3) -> list[str]:
+    return list(dict.fromkeys(p.strip() for txt in read_text(tags, "TCOM")
+                              for p in split_multi(txt)
+                              if p.strip().casefold().startswith(VERSION_PREFIX)))
+
+
 def current_version(tags: ID3) -> str:
-    values = [p.strip() for txt in read_text(tags, "TCOM")
-              for p in split_multi(txt) if p.strip().casefold().startswith(VERSION_PREFIX)]
+    values = version_values(tags)
     return values[0] if values else ""
 
 
@@ -136,6 +141,14 @@ def cross_folder_suggestions(library: Path, marker: str = MARKER,
         versions = [x for x in items if x["variant"]]
         # Same-artist versions: likely match. Different performers: ask the user.
         for item in versions:
+            # Explicit existing tags are authoritative, even if the original
+            # lives elsewhere or is absent. Conflicts are handled by the planner.
+            try:
+                if any(version_values(ID3(Path(p))) for p in item["files"]):
+                    continue
+            except Exception:
+                # The planner will report the unreadable file.
+                continue
             matching = [x for x in originals if x["artist"].casefold() == item["artist"].casefold()]
             if len(matching) == 1:
                 status, choices = "likely", matching
@@ -176,31 +189,35 @@ def planned_folders(library: Path, marker: str = MARKER, separator: str = SEPARA
     pending_covers = {v["version"]["folder"]: v for v in cross_folder_suggestions(library, marker, separator)}
     for folder, files in version_song_folders(library, marker, separator):
         forced = duplicate_targets.get(str(folder))
-        if len(files) < 2 and not forced:
-            try:
-                if not files or not legacy_work_tag(ID3(files[0])):
-                    continue
-            except Exception as exc:
-                result.append({"folder":str(folder),"status":"error","error":str(exc),"changes":[]})
-                continue
-        if str(folder) in pending_covers:
-            option = pending_covers[str(folder)]
-            result.append({"folder": str(folder), "status": "review",
-                           "question": "К какому оригиналу относится эта версия?",
-                           "options": [x["folder"] for x in option["possible_originals"]],
-                           "changes": []})
-            continue
         try:
             entries = [(p, ID3(p)) for p in files]
-            existing = [(p, current_version(tags)) for p, tags in entries]
-            # Первый файл с заполненным значением задаёт его для всей папки.
-            # Если ни у одного нет значения, формируем из названия папки.
-            selected = next((value for _, value in existing if value), "")
-            selected = selected or next((legacy_work_tag(tags) for _, tags in entries if legacy_work_tag(tags)), "")
-            target = forced or selected or generated_version(folder.name, separator)
+            explicit = {value for _, tags in entries for value in version_values(tags)}
+            if len(explicit) > 1:
+                result.append({"folder":str(folder),"status":"review",
+                               "question":"Различные существующие теги TCOM в-: " + " / ".join(sorted(explicit)),
+                               "options":sorted(explicit),"changes":[]})
+                continue
+            selected = next(iter(explicit), "")
+            if not selected and str(folder) in pending_covers:
+                option = pending_covers[str(folder)]
+                result.append({"folder":str(folder),"status":"review",
+                               "question":"К какому оригиналу относится эта версия?",
+                               "options":[x["folder"] for x in option["possible_originals"]],
+                               "changes":[]})
+                continue
+            legacy = {legacy_work_tag(tags) for _, tags in entries} - {""}
+            if not selected and len(legacy) > 1:
+                result.append({"folder":str(folder),"status":"review",
+                               "question":"Различные старые теги версий TIT1",
+                               "options":sorted(legacy),"changes":[]})
+                continue
+            if len(files) < 2 and not forced and not legacy and not selected:
+                continue
+            selected = selected or next(iter(legacy), "")
+            target = selected or forced or generated_version(folder.name, separator)
             changes = [str(p) for p, tags in entries if current_version(tags) != target or legacy_work_tag(tags)]
             result.append({"folder": str(folder), "target": target, "files": [str(p) for p in files],
-                           "changes": changes, "source": "duplicate_title" if forced else ("existing" if selected else "folder"),
+                           "changes": changes, "source": "existing" if selected else ("duplicate_title" if forced else "folder"),
                            "status": "change" if changes else "ok"})
         except Exception as exc:
             result.append({"folder": str(folder), "status": "error", "error": str(exc), "changes": []})
@@ -260,8 +277,10 @@ def main(argv=None) -> int:
                 if entry["status"] != "change":
                     continue
                 try:
-                    values = {current_version(ID3(Path(p))) or legacy_work_tag(ID3(Path(p)))
-                              for p in entry.get("files", [])}
+                    tags_list = [ID3(Path(p)) for p in entry.get("files", [])]
+                    values = {v for tags in tags_list for v in version_values(tags)}
+                    if not values:
+                        values = {legacy_work_tag(tags) for tags in tags_list}
                     values.discard("")
                     if len(values) > 1 or (values and entry["target"] not in values):
                         entry.update(status="review", question="Различные существующие теги версий; нужен ручной выбор",
