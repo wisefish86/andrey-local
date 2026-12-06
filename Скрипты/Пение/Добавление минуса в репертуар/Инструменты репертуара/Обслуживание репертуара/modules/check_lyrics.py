@@ -5,7 +5,7 @@ import os
 import shutil
 import hashlib
 from datetime import datetime
-from mutagen.id3 import ID3
+from mutagen.id3 import ID3, USLT
 from pathlib import Path
 from lyrics_core import inspect_file, to_lrc, initial_zero_repair, sylt_lines, canonical_lrc, has_lrc_timestamps
 from repertoire_walk import excluded_names, walk_repertoire, marked_mp3s
@@ -21,8 +21,8 @@ def main():
     cfg = json.loads(args.config.read_text(encoding="utf-8-sig"))
     excluded = excluded_names(cfg)
     report = {"issues": [], "warnings": [], "checked": 0,
-              "planned_counts":{"Проверено MP3":0,"Обновление вокальных пометок":0},
-              "completed_counts":{"Обновление вокальных пометок":0}}
+              "planned_counts":{"Проверено MP3":0,"Обновление USLT из SYLT":0},
+              "completed_counts":{"Обновление USLT из SYLT":0}}
     for key in ("planned_counts", "completed_counts"):
         report[key]["Удаление пустых начальных меток"] = 0
     backup_root = Path(__file__).resolve().parents[1] / "data" / "lyrics_backups" / datetime.now().strftime("%Y%m%d_%H%M%S_%f")
@@ -32,9 +32,9 @@ def main():
             rel = path.relative_to(root).as_posix()
             try:
                 entry = inspect_file(path)
-                if entry.status in {"Обновление пометок", "Удаление нулевых меток"}:
+                if entry.status in {"Обновление USLT", "Удаление нулевых меток"}:
                     zero = entry.status == "Удаление нулевых меток"
-                    counter = "Удаление пустых начальных меток" if zero else "Обновление вокальных пометок"
+                    counter = "Удаление пустых начальных меток" if zero else "Обновление USLT из SYLT"
                     report["planned_counts"][counter] += 1
                     if args.apply:
                         tags = ID3(path)
@@ -53,10 +53,22 @@ def main():
                             raise RuntimeError("Резервная копия не совпала")
                         try:
                             for frame in tags.getall("SYLT"):
-                                frame.text = [(text, ms) for ms, text in entry.uslt_lines]
+                                # Preserve all original SYLT text and metadata; only
+                                # remove the explicitly authorized empty zero prefix.
+                                while frame.text and frame.text[0][1] == 0 and not frame.text[0][0].strip():
+                                    frame.text = frame.text[1:]
                             if zero:
                                 for frame in tags.getall("USLT"):
                                     if has_lrc_timestamps(frame.text):
+                                        frame.text = to_lrc(entry.uslt_lines)
+                            else:
+                                # Keep existing language/description metadata.
+                                frames = tags.getall("USLT")
+                                if not frames:
+                                    tags.add(USLT(encoding=3, lang=tags.getall("SYLT")[0].lang,
+                                                  desc="LRC from SYLT", text=to_lrc(entry.uslt_lines)))
+                                else:
+                                    for frame in frames:
                                         frame.text = to_lrc(entry.uslt_lines)
                             tags.save(path, v2_version=tags.version[1] if tags.version[1] in (3,4) else 4)
                             verified = inspect_file(path)

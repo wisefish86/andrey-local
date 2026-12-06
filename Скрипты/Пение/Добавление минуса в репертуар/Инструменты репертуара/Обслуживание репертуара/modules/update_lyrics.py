@@ -11,7 +11,7 @@ import shutil
 import subprocess
 from html_report import render_report
 from lyric_compare import compare
-from lyrics_core import canonical_lrc, caret_only, zero_only, parse_lrc
+from lyrics_core import canonical_lrc, zero_only, parse_lrc, authoritative_sylt, to_lrc
 from repertoire_walk import excluded_names, walk_repertoire, marked_mp3s
 from collections import Counter
 from datetime import datetime
@@ -69,9 +69,9 @@ def sylt_text(frame):
     return "\n".join(lines)
 
 def embedded(tags):
-    sylt = choose([sylt_text(f) for f in tags.getall("SYLT") if f.text and f.type == 1])
-    if sylt:
-        return sylt, "SYLT"
+    target = authoritative_sylt(tags)
+    if target is not None:
+        return to_lrc(target), "SYLT"
     texts = [str(f.text) for f in tags.getall("USLT")]
     lrc = choose([s for s in texts if timed(s)])
     if lrc:
@@ -162,6 +162,7 @@ def main():
     root = (args.source or Path(cfg["source_root"])).resolve()
     if not root.is_dir():
         parser.error("Репертуар не найден")
+    backup_stamp = datetime.now().strftime("%Y%m%d_%H%M%S_%f")
     marker = cfg["filename_marker"]
     excluded = excluded_names(cfg)
     legacy_dirs = set()
@@ -271,47 +272,46 @@ def main():
                         raise ValueError("Нет плюсовок")
                     if not texts:
                         raise ValueError("Нет текста песни")
-                    # All versions in this directory share one plain lyric.
-                    # Existing matching sidecars are valid; never overwrite a
-                    # different text or copy arrangement-specific timestamps.
                     raw_by_file = {q: decode(local[q]) for q in texts}
                     normalized = {q: tidy(plain(raw)) for q, raw in raw_by_file.items()}
                     if any(not value for value in normalized.values()):
                         raise ValueError("Есть пустой текст")
-                    if any(timed(raw) for raw in raw_by_file.values()):
-                        raise ValueError("Есть текст с временными метками; требуется проверить версию")
-                    if len(set(normalized.values())) != 1:
-                        raise ValueError("Несколько различающихся текстов песни")
+                    def pairing_key(p):
+                        name = re.sub(r"\\s*\\(minus\\)\\s*$", "", p.stem, flags=re.I)
+                        return tuple(w for w in re.findall(r"[^\\W_]+", name.casefold())
+                                     if w not in {"it", "s"})
                     destinations = {safe(root, rel(song.with_suffix(".lrc"))) for song in audio}
-                    existing = {str(q).casefold(): q for q in texts}
                     if len({str(q).casefold() for q in destinations}) != len(audio):
                         raise ValueError("Совпадают имена плюсовок")
-                    # Prefer an already paired LRC, otherwise use one original.
-                    original = next((q for q in texts if q in destinations), texts[0])
-                    raw = raw_by_file[original]
-                    data = raw.encode("utf-8")
-                    pending = []
-                    for dest in sorted(destinations):
-                        if str(dest).casefold() in existing:
+                    pending, used = [], {}
+                    for song in sorted(audio):
+                        dest = safe(root, rel(song.with_suffix(".lrc")))
+                        existing = next((q for q in texts if q.name.casefold() == dest.name.casefold()), None)
+                        if existing is not None:
+                            # Already paired LRC may have valid version-specific timing.
                             continue
+                        exact = [q for q in texts if q.stem.casefold() == song.stem.casefold()]
+                        matched = exact or [q for q in texts if pairing_key(q) == pairing_key(song)]
+                        candidates = matched or texts
+                        if len({normalized[q] for q in candidates}) != 1:
+                            raise ValueError("Нет однозначного текста для " + song.name)
+                        original = candidates[0]
+                        # Retain exact-match timing; for shared or renamed texts
+                        # use plain lyrics, never timing of another arrangement.
+                        raw = raw_by_file[original] if original in exact else normalized[original]
+                        data = raw.encode("utf-8")
                         if dest.exists() or dest in local or linked(dest):
                             raise ValueError("Одноимённый LRC уже существует")
                         pending.append({"action":"plus_write","file":rel(dest),"sha":digest(data),
                                         "text":raw,"sources":[rel(original)]})
-                    # Remove a redundant original only after ALL matching
-                    # sidecars have been verified. Keep other originals if
-                    # their bytes differ, even when normalized text agrees.
-                    checks = [{"file":rel(dest),
-                               "sha":digest(local[existing[str(dest).casefold()]].read_bytes())
-                               if str(dest).casefold() in existing else digest(data)}
-                              for dest in sorted(destinations)]
-                    for q in texts:
-                        if str(q).casefold() in {str(x).casefold() for x in destinations}:
-                            continue
-                        if q != original and raw_by_file[q] != raw:
+                        used.setdefault(original, []).append({"file":rel(dest),"sha":digest(data)})
+                    # Archive originals instead of deleting timed information.
+                    for q, checks in used.items():
+                        if q in destinations:
                             continue
                         pending.append({"action":"plus_convert_cleanup","file":rel(q),
-                                        "sha":digest(local[q].read_bytes()),"replacements":checks})
+                                        "sha":digest(local[q].read_bytes()),"replacements":checks,
+                                        "preserve_original":True})
                     actions.extend(pending)
                 except Exception as exc:
                     warnings.append({"file":rel(pf),"reason":"Требуется ручной разбор: "+str(exc),
@@ -336,7 +336,7 @@ def main():
                         reason = "Встроенная лирика исчезла; сохранён существующий LRC"
                     elif timed(previous_lyric) and not timed(lyric):
                         reason = "Синхронная лирика исчезла из MP3; сохранён прежний LRC с метками"
-                    elif plain(previous_lyric) and plain(lyric) and len(plain(lyric)) < len(plain(previous_lyric)) * 0.6:
+                    elif source != "SYLT" and plain(previous_lyric) and plain(lyric) and len(plain(lyric)) < len(plain(previous_lyric)) * 0.6:
                         reason = "Встроенный текст существенно сократился; сохранён прежний LRC для проверки"
                     if reason:
                         warnings.append({"file": rel(mp3), "reason": reason, "recovery": key})
@@ -391,9 +391,7 @@ def main():
                 # update. Unknown or manually edited files need a choice.
                 # A matching timed sidecar with only caret edits is a routine
                 # update from embedded lyrics, including previously unowned LRC.
-                annotation_update = caret_only(canonical_lrc(decode(dest)),
-                                               canonical_lrc(data.decode("utf-8")))
-                if not (annotation_update or zero_update) and (key not in managed or oldsha != managed[key]["sha"]):
+                if not (source == "SYLT" or zero_update) and (key not in managed or oldsha != managed[key]["sha"]):
                     reason = ("Различаются временные метки" if difference["kind"] == "timing"
                               else "Различается текст песни")
                     warnings.append({"file":key,"reason":reason+"; существующий LRC сохранён",
@@ -488,12 +486,26 @@ def main():
                             raise RuntimeError("Не подтверждена сохранность всех LRC плюсовок")
                     if digest(p.read_bytes()) != a["sha"]:
                         raise RuntimeError("Исходный текст изменился")
+                    if a.get("preserve_original"):
+                        backup = DATA / "plus_lyrics_backups" / backup_stamp / a["file"]
+                        backup.parent.mkdir(parents=True, exist_ok=True)
+                        with backup.open("xb") as stream:
+                            stream.write(p.read_bytes())
+                        if digest(backup.read_bytes()) != a["sha"]:
+                            raise RuntimeError("Резервная копия исходного текста не совпала")
                     p.unlink()
                 elif kind in {"write","keep"}:
                     current = digest(p.read_bytes()) if p.is_file() else None
                     if current != a["oldsha"]:
                         raise RuntimeError("Файл изменился после планирования")
                     if kind == "write":
+                        if p.is_file():
+                            backup = DATA / "lrc_backups" / backup_stamp / a["file"]
+                            backup.parent.mkdir(parents=True, exist_ok=True)
+                            with backup.open("xb") as stream:
+                                stream.write(p.read_bytes())
+                            if digest(backup.read_bytes()) != current:
+                                raise RuntimeError("Резервная копия LRC не совпала")
                         atomic(p, desired[a["file"]][0])
                     managed[a["file"]] = {"sha":a["sha"],"mp3":a["mp3"]}
                     atomic(statefile, json.dumps(state, ensure_ascii=False, indent=2).encode("utf-8"))

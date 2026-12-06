@@ -161,16 +161,44 @@ def caret_only(s, u):
     ))
 
 
+def authoritative_sylt(tags):
+    frames = tags.getall("SYLT")
+    if not frames:
+        return None
+    if any(f.format != 2 or f.type != 1 or not f.text for f in frames):
+        raise ValueError("SYLT пуст или имеет неподдерживаемый формат")
+    values = [strip_initial_empty_zero(sylt_lines(f)) for f in frames]
+    target = values[0]
+    if (not target or not any(t.strip() for _, t in target)
+            or any(v != target for v in values)
+            or any(ms < 0 for ms, _ in target)
+            or any(a[0] > b[0] for a, b in zip(target, target[1:]))
+            or has_duplicate_empty_zero(target)):
+        raise ValueError("SYLT неоднозначен или повреждён")
+    return target
+
+
 def inspect_file(path: Path):
     try:
         tags = ID3(path)
     except ID3NoHeaderError:
         return Entry(path, "Нет SYLT", "В файле нет ID3")
+    sylts = tags.getall("SYLT")
+    uslts = [x for x in tags.getall("USLT") if x.text.strip()]
+    if sylts:
+        try:
+            target = authoritative_sylt(tags)
+        except ValueError as exc:
+            return Entry(path, "Конфликт", str(exc), sylts, uslts)
+        if any(sylt_lines(f) != target for f in sylts) or not uslts or any(
+                canonical_lrc(f.text) != target for f in tags.getall("USLT")):
+            return Entry(path, "Обновление USLT", "SYLT — главный источник; USLT будет обновлён",
+                         sylts, uslts, target, target)
+        return Entry(path, "Совпадает", sylt_frames=sylts, uslt_frames=uslts,
+                     sylt_lines=target, uslt_lines=target)
     repair = initial_zero_repair(path, tags)
     if repair is not None:
         return repair
-    sylts = tags.getall("SYLT")
-    uslts = [x for x in tags.getall("USLT") if x.text.strip()]
     if not sylts:
         timed_uslts = [x for x in uslts if has_lrc_timestamps(x.text)]
         if not timed_uslts:
@@ -184,54 +212,4 @@ def inspect_file(path: Path):
         if invalid or len(parsed) != 1:
             return Entry(path, "Конфликт", "В USLT есть таймкоды, но LRC неоднозначен или содержит ошибки; SYLT отсутствует", sylts, uslts)
         return Entry(path, "Совпадает", "Валидная синхронная лирика в USLT", sylts, uslts, None, parsed[0])
-
-    s_values = unique_nonempty([sylt_lines(x) for x in sylts if x.text])
-    u_values = unique_nonempty([canonical_lrc(x.text) for x in uslts])
-    invalid_uslt = any(canonical_lrc(x.text) is None for x in uslts)
-    bad_sylt_zero = any(has_duplicate_empty_zero(sylt_lines(x)) for x in sylts if x.text)
-    bad_uslt_zero = any(has_duplicate_empty_zero(canonical_lrc(x.text)) for x in uslts)
-    if bad_sylt_zero or bad_uslt_zero:
-        sides = " и ".join(name for name, bad in (("SYLT", bad_sylt_zero), ("USLT", bad_uslt_zero)) if bad)
-        return Entry(
-            path, "Конфликт", f"{sides} содержит повторяющуюся пустую метку [00:00.000]",
-            sylts, uslts,
-            s_values[0] if len(s_values) == 1 else None,
-            u_values[0] if len(u_values) == 1 else None,
-        )
-    if len(s_values) != 1:
-        return Entry(path, "Конфликт", "Несколько разных или пустых SYLT", sylts, uslts)
-    s = s_values[0]
-    if not uslts:
-        return Entry(path, "Без USLT", "Можно исправить автоматически", sylts, uslts, s, None)
-    if invalid_uslt:
-        return Entry(path, "Конфликт", "USLT не является валидным LRC", sylts, uslts, s, None)
-    if len(u_values) != 1:
-        return Entry(path, "Конфликт", "Несколько разных USLT", sylts, uslts, s, None)
-    u = u_values[0]
-    if s == u:
-        return Entry(path, "Совпадает", sylt_frames=sylts, uslt_frames=uslts, sylt_lines=s, uslt_lines=u)
-    if caret_only(s, u) and all(f.format == 2 and f.type == 1 for f in sylts):
-        return Entry(path, "Обновление пометок", "USLT: изменены только вокальные пометки ^; обновить SYLT",
-                     sylts, uslts, s, u)
-    text_diff = [x[1] for x in s] != [x[1] for x in u]
-    time_diff = [x[0] for x in s] != [x[0] for x in u]
-    kinds = " и ".join(x for x, yes in (("текст", text_diff), ("тайминг", time_diff)) if yes)
-    examples = []
-    for index in range(max(len(s), len(u))):
-        left = s[index] if index < len(s) else None
-        right = u[index] if index < len(u) else None
-        if left == right:
-            continue
-        def display(line):
-            if line is None:
-                return "нет строки"
-            minute, rest = divmod(line[0], 60000)
-            second, millis = divmod(rest, 1000)
-            return f"[{minute:02d}:{second:02d}.{millis:03d}]{line[1][:75]}"
-        examples.append(f"строка {index + 1}: SYLT «{display(left)}» / USLT «{display(right)}»")
-        if len(examples) >= 3:
-            break
-    detail = f"Различается: {kinds}; " + " | ".join(examples)
-    return Entry(path, "Конфликт", detail, sylts, uslts, s, u)
-
 
