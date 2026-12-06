@@ -11,6 +11,7 @@ import shutil
 import subprocess
 from html_report import render_report
 from lyric_compare import compare
+from repertoire_walk import excluded_names, walk_repertoire, marked_mp3s
 from collections import Counter
 from datetime import datetime
 from pathlib import Path
@@ -161,7 +162,7 @@ def main():
     if not root.is_dir():
         parser.error("Репертуар не найден")
     marker = cfg["filename_marker"]
-    excluded = {x.casefold() for x in cfg["excluded_folders"]} | {"txt", "+", VIDEO_DIR.casefold(), BACKUP_DIR.casefold()}
+    excluded = excluded_names(cfg)
     legacy_dirs = set()
     statefile = DATA / "manifests" / (digest(str(root).casefold().encode())[:24] + ".json")
     legacy_state = LEGACY_DATA / "manifests" / statefile.name
@@ -184,13 +185,11 @@ def main():
         issues.append({"file": rel(p), "reason": str(msg)})
     def walk_error(exc):
         raise exc
-    for current, dirs, names in os.walk(root, followlinks=False, onerror=walk_error):
-        folder = Path(current)
-        dirs[:] = [n for n in dirs if n.casefold() not in excluded and not linked(folder / n)]
+    for folder, names in walk_repertoire(root, excluded):
         if folder == root:
             continue
         paths = [folder / n for n in names if not linked(folder / n) and (folder / n).is_file()]
-        mp3s = [p for p in paths if p.suffix.lower() == ".mp3" and marker in p.name]
+        mp3s = marked_mp3s(folder, names, marker)
         if not mp3s:
             continue
         archivedir = folder / "TXT"
