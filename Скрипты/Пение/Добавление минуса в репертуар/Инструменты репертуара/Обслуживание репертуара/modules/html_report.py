@@ -19,9 +19,16 @@ def render_report(report, json_path):
             return None
 
     def link(path, label):
+        """Open an existing containing directory through the trusted Explorer handler."""
         if path is None:
             return ""
-        return f'<a href="{esc(path.as_uri())}">{esc(label)}</a>'
+        folder = path if path.is_dir() else path.parent
+        while not folder.is_dir() and folder != folder.parent:
+            folder = folder.parent
+        if not folder.is_dir():
+            return ""
+        token = urlsafe_b64encode(str(folder).encode("utf-8")).decode("ascii").rstrip("=")
+        return f'<a href="andrey-folder://open/{token}">{esc(label)}</a>'
 
     def nearest_folder(path):
         if path is None:
@@ -76,15 +83,14 @@ def render_report(report, json_path):
                                f'<p class="muted">Источник: {source}. Номера непустых строк и временных меток после нормализации.</p>'
                                f'<table class="diff"><thead><tr><th>Существующий LRC</th><th>Источник</th></tr></thead>'
                                f'<tbody>{"".join(diff_rows)}</tbody></table></details>')
-            file_link = link(path, "Открыть файл") if path is not None and path.is_file() else ""
+            file_link = link(path, "Открыть папку файла в проводнике") if path is not None and path.is_file() else ""
             body.append(f'<div class="problem {key}"><strong class="status">{label}</strong>'
                         f'<p>{esc(item.get("stage", ""))} — {esc(item.get("reason", ""))}</p>'
                         f'<p class="path">{esc(item.get("file", ""))}</p>'
                         f'{file_link}{"".join(details)}</div>')
         folder_link = ""
         if folder is not None:
-            token = urlsafe_b64encode(str(folder).encode("utf-8")).decode("ascii").rstrip("=")
-            folder_link = f'<a href="andrey-folder://open/{token}">Открыть в проводнике</a> · ' + link(folder, "Открыть в браузере")
+            folder_link = link(folder, "Открыть в проводнике")
         absolute = esc(str(folder)) if folder is not None else ""
         kind = "issues" if any(x[0] == "issues" for x in items) else "warnings"
         cards.append(f'<article data-kind="{kind}"><h2>{esc(heading)}</h2>'
@@ -121,7 +127,7 @@ input{width:100%;font:inherit;padding:12px;border:1px solid var(--border);border
 details{margin:12px 0}summary{cursor:pointer;color:var(--link);font-weight:600}.diff{table-layout:fixed;margin:8px 0}.diff th{text-align:left;padding:8px}.diff td{width:50%;text-align:left;vertical-align:top;white-space:pre-wrap;overflow-wrap:anywhere}.diff-old{background:rgba(210,55,55,.12)}.diff-new{background:rgba(40,150,80,.12)}.diff small{color:var(--muted);font-variant-numeric:tabular-nums}.links{margin:8px 0}ul{margin:4px 0;padding-left:22px}[hidden]{display:none!important}
 </style></head><body><main>""" + f"""
 <h1>Обслуживание репертуара</h1><p class="muted">{esc(mode)} · {esc(json_path.stem)} · {esc(result)}</p>
-<p class="path">{esc(root)}</p><p>{link(json_path, "JSON-отчёт")}</p>
+<p class="path">{esc(root)}</p><p>{link(json_path, "Папка отчёта в проводнике")}</p>
 <div class="metrics">
 <div class="metric"><strong>{len(report.get("issues", []))}</strong><span>Ошибок</span></div>
 <div class="metric"><strong>{len(report.get("warnings", []))}</strong><span>Предупреждений</span></div>
@@ -130,7 +136,7 @@ details{margin:12px 0}summary{cursor:pointer;color:var(--link);font-weight:600}.
 <div class="summary">{stage_html}<section class="panel"><h2>Запланировано</h2><table>{counts(report.get("planned_counts", {}))}</table></section>
 """ + (f'<section class="panel"><h2>Фактически выполнено</h2><table>{counts(report.get("completed_counts", {}))}</table></section>' if report["apply"] else "") + """
 </div><h2>Проблемы для ручного разбора</h2>
-<p class="muted">Для кнопки «Открыть в проводнике» один раз установите обработчик andrey-folder из Скрипты/Личные/Открытие папок из HTML. Chrome может запросить разрешение. Запасной вариант — открыть папку в браузере или скопировать полный путь. В предпросмотре ссылки ведут в существующую родительскую папку, если новая ещё не создана.</p>
+<p class="muted">Для ссылок на папки один раз установите обработчик andrey-folder из Скрипты/Личные/Открытие папок из HTML. Браузер может запросить разрешение на запуск Проводника. Файлы не открываются в браузере. В предпросмотре ссылка ведёт в существующую родительскую папку, если целевая ещё не создана.</p>
 <label for="search">Поиск по песням, файлам и причинам</label>
 <input id="search" type="search" placeholder="Например, Wonderful Life">
 <p id="visible" aria-live="polite"></p>
