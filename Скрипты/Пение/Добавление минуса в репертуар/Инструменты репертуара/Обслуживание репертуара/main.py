@@ -39,6 +39,8 @@ def main():
     parser.add_argument("--apply",action="store_true")
     parser.add_argument("--open-report",action="store_true")
     parser.add_argument("--only-lyrics",action="store_true",help="Только папки TXT/+ и файлы LRC, без версий и телефона")
+    parser.add_argument("--song-folder",type=Path,help="Обслужить только одну папку песни")
+    parser.add_argument("--result-file",type=Path,help="Копия итогового JSON для вызывающей программы")
     args=parser.parse_args()
     with lock():
         from migrate_legacy import migrate
@@ -112,7 +114,12 @@ def run(args):
     if not root.is_dir() or root!=Path(appcfg["paths"]["library_root"]).resolve():
         add("issues","Предварительная проверка","Корень недоступен или отличается в двух конфигурациях")
     else:
-        if args.only_lyrics:
+        if args.song_folder:
+            scope_flags=["--song-folder",str(args.song_folder)]
+            audit_ok=run_step("Встроенная лирика","check_lyrics.py",["--source",str(root),"--config",str(CONFIG),*scope_flags],"audit",True)
+            if audit_ok or not args.apply:
+                run_step("Организация файлов и лирика","update_lyrics.py",["all","--source",str(root),"--no-html",*scope_flags],"lyrics",True)
+        elif args.only_lyrics:
             run_step("Организация файлов и LRC","update_lyrics.py",["--source",str(root),"--no-html"],"lyrics",True)
         else:
             # Preview must not move files. The archive stage builds a plan; the
@@ -138,6 +145,8 @@ def run(args):
     h=run_dir/"report.html"
     atomic(j,json.dumps(report,ensure_ascii=False,indent=2).encode("utf-8"))
     atomic(h,render_report(report,j).encode("utf-8"))
+    if args.result_file:
+        atomic(args.result_file,json.dumps({**report,"html_report":str(h)},ensure_ascii=False,indent=2).encode("utf-8"))
     print("\nОбщий HTML-отчёт:",h)
     if args.open_report:
         try:

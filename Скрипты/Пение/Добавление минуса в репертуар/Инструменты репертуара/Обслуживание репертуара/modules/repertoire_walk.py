@@ -48,3 +48,23 @@ def marked_mp3s(folder: Path, filenames: list[str], marker: str) -> list[Path]:
          and not linked(folder / name)),
         key=lambda p: p.name.casefold(),
     )
+
+def song_scope(root, requested, excluded):
+    if requested is None:
+        return None
+    requested = Path(requested).absolute()
+    folder = requested.resolve()
+    relative = folder.relative_to(root)
+    if not relative.parts or not folder.is_dir() or any(
+            p.casefold() in excluded for p in relative.parts):
+        raise ValueError("Недопустимая папка песни")
+    if any(linked(p) for p in (requested, *requested.parents) if p != root and root in p.parents):
+        raise ValueError("Ссылки на папки не поддерживаются")
+    return folder
+
+
+def walk_scope(root, excluded, scope=None):
+    if scope is None:
+        yield from walk_repertoire(root, excluded)
+    else:
+        yield scope, sorted(p.name for p in scope.iterdir() if p.is_file() and not linked(p))

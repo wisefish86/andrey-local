@@ -8,7 +8,7 @@ from datetime import datetime
 from mutagen.id3 import ID3, USLT
 from pathlib import Path
 from lyrics_core import inspect_file, to_lrc, initial_zero_repair, sylt_lines, canonical_lrc, has_lrc_timestamps
-from repertoire_walk import excluded_names, walk_repertoire, marked_mp3s
+from repertoire_walk import excluded_names, walk_scope, song_scope, marked_mp3s
 
 def main():
     parser = argparse.ArgumentParser()
@@ -16,17 +16,19 @@ def main():
     parser.add_argument("--config", type=Path, required=True)
     parser.add_argument("--report-file", type=Path, required=True)
     parser.add_argument("--apply", action="store_true")
+    parser.add_argument("--song-folder", type=Path)
     args = parser.parse_args()
     root = args.source.resolve()
     cfg = json.loads(args.config.read_text(encoding="utf-8-sig"))
     excluded = excluded_names(cfg)
+    scope = song_scope(root, args.song_folder, excluded)
     report = {"issues": [], "warnings": [], "checked": 0,
               "planned_counts":{"Проверено MP3":0,"Обновление USLT из SYLT":0},
               "completed_counts":{"Обновление USLT из SYLT":0}}
     for key in ("planned_counts", "completed_counts"):
         report[key]["Удаление пустых начальных меток"] = 0
     backup_root = Path(__file__).resolve().parents[1] / "data" / "lyrics_backups" / datetime.now().strftime("%Y%m%d_%H%M%S_%f")
-    for folder, names in walk_repertoire(root, excluded):
+    for folder, names in walk_scope(root, excluded, scope):
         for path in marked_mp3s(folder, names, cfg["filename_marker"]):
             report["checked"] += 1
             rel = path.relative_to(root).as_posix()

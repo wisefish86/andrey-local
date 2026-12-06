@@ -11,6 +11,8 @@ import os
 import re
 import shutil
 import subprocess
+import tempfile
+import hashlib
 import sys
 from datetime import datetime
 from pathlib import Path
@@ -2609,6 +2611,75 @@ class MainWindow(QMainWindow):
         layout.addLayout(buttons)
         return dialog.exec() == QDialog.Accepted
 
+    def _prepare_saved_song(self, original_path, working_path, chosen_plus):
+        """Post-save local preparation; never undo a successful minus save."""
+        library = Path(self.config["paths"]["library_root"]).resolve()
+        folder = working_path.parent.resolve()
+        if folder == library or not self._is_under(folder, library):
+            return ""
+        staging = clean(self.config.get("paths", {}).get("staging_root"))
+        if staging and self._is_under(folder, Path(staging)):
+            return ""
+        launcher = APP_ROOT / Path(clean(self.config["tools"]["phone_sync_apply"]))
+        maintenance = launcher.parent / "main.py"
+        if not maintenance.is_file():
+            raise FileNotFoundError(maintenance)
+        plusdir = folder / "+"
+        if plusdir.is_symlink() or getattr(plusdir, "is_junction", lambda: False)():
+            raise ValueError("Папка + является ссылкой")
+        plusdir.mkdir(exist_ok=True)
+        def copy_checked(source, target):
+            if source.resolve() == target.resolve():
+                return
+            if target.exists():
+                if target.is_file() and hashlib.sha256(target.read_bytes()).digest() == hashlib.sha256(source.read_bytes()).digest():
+                    return
+                raise FileExistsError("Файл уже существует: " + str(target))
+            if source.is_symlink() or target.is_symlink():
+                raise ValueError("Ссылки не копируются")
+            with tempfile.NamedTemporaryFile(dir=target.parent, delete=False) as stream:
+                tmp = Path(stream.name)
+            try:
+                shutil.copy2(source, tmp)
+                if hashlib.sha256(tmp.read_bytes()).digest() != hashlib.sha256(source.read_bytes()).digest():
+                    raise RuntimeError("Копия не совпала")
+                # Windows rename refuses an existing destination.
+                if target.exists():
+                    raise FileExistsError(target)
+                tmp.rename(target)
+            finally:
+                tmp.unlink(missing_ok=True)
+        # Shared staging folders can contain unrelated songs: copy only explicit
+        # selections and exact-name sidecars, never sweep all their MP3s.
+        for ext in (".lrc", ".txt"):
+            source = original_path.with_suffix(ext)
+            if source.is_file() and source.parent != folder:
+                copy_checked(source, working_path.with_suffix(ext))
+        if chosen_plus:
+            plus = Path(chosen_plus)
+            if not plus.exists() and self._is_under(plus, original_path.parent):
+                plus = folder / plus.relative_to(original_path.parent)
+            if plus.is_file() and plus.suffix.lower() == ".mp3" and "֎" not in plus.name:
+                copy_checked(plus, plusdir / plus.name)
+                for ext in (".txt", ".lrc"):
+                    text = plus.with_suffix(ext)
+                    if text.is_file():
+                        copy_checked(text, plusdir / text.name)
+        with tempfile.TemporaryDirectory() as td:
+            result = Path(td) / "result.json"
+            command = [sys.executable, str(maintenance), "--apply", "--song-folder", str(folder), "--result-file", str(result)]
+            proc = subprocess.run(command, cwd=maintenance.parent,
+                                  stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                  creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+            if not result.is_file():
+                raise RuntimeError("Обслуживание не сформировало отчёт: " + proc.stderr.decode("utf-8", errors="replace")[-1500:])
+            data = json.loads(result.read_text(encoding="utf-8"))
+            if proc.returncode or data.get("issues"):
+                raise RuntimeError("Обслуживание завершилось с ошибками. Отчёт: " + data["html_report"])
+            warnings = data.get("warnings", [])
+            return "\nПесня обслужена. Предупреждений: " + str(len(warnings)) + (
+                "\nОтчёт: " + data["html_report"] if warnings else "")
+
     def save_all(self):
         if not self.current_path:
             return
@@ -2618,6 +2689,7 @@ class MainWindow(QMainWindow):
         removed_frames: list[str] = []
         original_tags_snapshot = None
         original_path = self.current_path
+        chosen_plus = self.plus_path
         working_path = original_path
 
         try:
@@ -2701,6 +2773,15 @@ class MainWindow(QMainWindow):
             )
             summary = f"Теги сохранены и проверены.{cleanup_text}\n\n{working_path}"
             self.status.setText("Готово. Файл сохранён, проверен и очищен.")
+            try:
+                QApplication.setOverrideCursor(Qt.WaitCursor)
+                summary += self._prepare_saved_song(original_path, working_path, chosen_plus)
+            except Exception as exc:
+                QMessageBox.warning(self, "Минус сохранён", "Локальная подготовка не завершена: " + str(exc))
+                self.load_file(str(working_path))
+                return
+            finally:
+                QApplication.restoreOverrideCursor()
             self.load_file(str(working_path))
             self._offer_repertoire_updates_after_save(
                 original_path, working_path, original_tags_snapshot, summary

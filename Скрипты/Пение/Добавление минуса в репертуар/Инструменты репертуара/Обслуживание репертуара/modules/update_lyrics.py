@@ -13,7 +13,7 @@ from html_report import render_report
 from lyric_compare import compare
 from mutagen.id3 import ID3, ID3NoHeaderError, USLT
 from lyrics_core import canonical_lrc, zero_only, parse_lrc, authoritative_sylt, to_lrc
-from repertoire_walk import excluded_names, walk_repertoire, marked_mp3s
+from repertoire_walk import excluded_names, walk_scope, song_scope, marked_mp3s
 from collections import Counter
 from datetime import datetime
 from pathlib import Path
@@ -158,6 +158,7 @@ def main():
     parser.add_argument("--source", type=Path)
     parser.add_argument("--report-file", type=Path)
     parser.add_argument("--no-html", action="store_true")
+    parser.add_argument("--song-folder", type=Path)
     args = parser.parse_args()
     cfg = json.loads(CONFIG.read_text(encoding="utf-8-sig"))
     root = (args.source or Path(cfg["source_root"])).resolve()
@@ -166,6 +167,7 @@ def main():
     backup_stamp = datetime.now().strftime("%Y%m%d_%H%M%S_%f")
     marker = cfg["filename_marker"]
     excluded = excluded_names(cfg)
+    scope = song_scope(root, args.song_folder, excluded)
     legacy_dirs = set()
     statefile = DATA / "manifests" / (digest(str(root).casefold().encode())[:24] + ".json")
     legacy_state = LEGACY_DATA / "manifests" / statefile.name
@@ -188,7 +190,7 @@ def main():
         issues.append({"file": rel(p), "reason": str(msg)})
     def walk_error(exc):
         raise exc
-    for folder, names in walk_repertoire(root, excluded):
+    for folder, names in walk_scope(root, excluded, scope):
         if folder == root:
             continue
         paths = [folder / n for n in names if not linked(folder / n) and (folder / n).is_file()]
@@ -427,6 +429,8 @@ def main():
             actions.append({"action":"keep" if oldsha == newsha else "write","file":key,"sha":newsha,"oldsha":oldsha,"mp3":mp3,"source":source})
         # Remove stale output only when its associated MP3 is gone, never on a failed lyrics read.
         for key, record in managed.items():
+            if scope is not None and Path(key).parent != scope.relative_to(root):
+                continue
             if key in desired or key in protected_old:
                 continue
             old_mp3 = safe(root, record["mp3"])
