@@ -14,7 +14,7 @@ HERE = Path(__file__).resolve().parent
 MODULES = HERE / "modules"
 sys.path.insert(0,str(MODULES))
 from html_report import render_report
-from update_lyrics import atomic
+from update_lyrics import atomic, open_chrome
 CONFIG = HERE / "config.json"
 DATA = HERE / "data"
 
@@ -37,7 +37,7 @@ def lock():
 def main():
     parser=argparse.ArgumentParser()
     parser.add_argument("--apply",action="store_true")
-    parser.add_argument("--open-folder",action="store_true")
+    parser.add_argument("--open-report",action="store_true")
     parser.add_argument("--only-lyrics",action="store_true",help="Только папки TXT/+ и файлы LRC, без версий и телефона")
     args=parser.parse_args()
     with lock():
@@ -130,11 +130,12 @@ def run(args):
     atomic(j,json.dumps(report,ensure_ascii=False,indent=2).encode("utf-8"))
     atomic(h,render_report(report,j).encode("utf-8"))
     print("\nОбщий HTML-отчёт:",h)
-    if args.open_folder and os.name == "nt":
+    if args.open_report:
         try:
-            subprocess.Popen(["explorer.exe", "/select," + str(h)], shell=False)
+            if not open_chrome(h):
+                print("Chrome не найден; HTML-отчёт сохранён:", h)
         except OSError as exc:
-            print("Не удалось открыть Проводник:", exc)
+            print("Не удалось открыть отчёт в Chrome:", exc)
     return int(bool(report["issues"]))
 
 if __name__=="__main__":
