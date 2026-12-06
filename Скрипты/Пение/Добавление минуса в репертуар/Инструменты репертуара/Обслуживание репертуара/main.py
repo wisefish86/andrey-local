@@ -14,7 +14,7 @@ HERE = Path(__file__).resolve().parent
 MODULES = HERE / "modules"
 sys.path.insert(0,str(MODULES))
 from html_report import render_report
-from update_lyrics import open_chrome, atomic
+from update_lyrics import atomic
 CONFIG = HERE / "config.json"
 DATA = HERE / "data"
 
@@ -37,7 +37,8 @@ def lock():
 def main():
     parser=argparse.ArgumentParser()
     parser.add_argument("--apply",action="store_true")
-    parser.add_argument("--open-report",action="store_true")
+    parser.add_argument("--open-folder",action="store_true")
+    parser.add_argument("--only-lyrics",action="store_true",help="Только папки TXT/+ и файлы LRC, без версий и телефона")
     args=parser.parse_args()
     with lock():
         from migrate_legacy import migrate
@@ -111,27 +112,29 @@ def run(args):
     if not root.is_dir() or root!=Path(appcfg["paths"]["library_root"]).resolve():
         add("issues","Предварительная проверка","Корень недоступен или отличается в двух конфигурациях")
     else:
-        version_ok=run_step("Синхронизация версий","sync_versions.py",["--root",str(root),"--safe-only"],"versions",True)
-        audit_ok=run_step("Встроенная лирика","check_lyrics.py",["--source",str(root),"--config",str(CONFIG)],"audit")
-        lyrics_ok=run_step("Организация файлов и LRC","update_lyrics.py",["--source",str(root),"--no-html"],"lyrics",True)
-        # Preview can inspect the current phone plan independently; apply only
-        # after all source stages succeed. Warnings are not fatal.
-        if not args.apply or (version_ok and audit_ok and lyrics_ok):
-            run_step("Распределение для телефона","distribute_phone.py",["--config",str(CONFIG)],"phone",True)
+        if args.only_lyrics:
+            run_step("Организация файлов и LRC","update_lyrics.py",["--source",str(root),"--no-html"],"lyrics",True)
         else:
-            report["stages"].append({"name":"Распределение для телефона","status":"skipped","summary":{"Причина":"Ошибки исходного репертуара; копии не изменены"}})
+            version_ok=run_step("Синхронизация версий","sync_versions.py",["--root",str(root),"--safe-only"],"versions",True)
+            audit_ok=run_step("Встроенная лирика","check_lyrics.py",["--source",str(root),"--config",str(CONFIG)],"audit")
+            lyrics_ok=run_step("Организация файлов и LRC","update_lyrics.py",["--source",str(root),"--no-html"],"lyrics",True)
+            # Preview can inspect the current phone plan independently; apply only
+            # after all source stages succeed. Warnings are not fatal.
+            if not args.apply or (version_ok and audit_ok and lyrics_ok):
+                run_step("Распределение для телефона","distribute_phone.py",["--config",str(CONFIG)],"phone",True)
+            else:
+                report["stages"].append({"name":"Распределение для телефона","status":"skipped","summary":{"Причина":"Ошибки исходного репертуара; копии не изменены"}})
     report["completed"]=not report["issues"]
     j=run_dir/"report.json"
     h=run_dir/"report.html"
     atomic(j,json.dumps(report,ensure_ascii=False,indent=2).encode("utf-8"))
     atomic(h,render_report(report,j).encode("utf-8"))
     print("\nОбщий HTML-отчёт:",h)
-    if args.open_report:
+    if args.open_folder and os.name == "nt":
         try:
-            if not open_chrome(h):
-                print("Chrome не найден")
+            subprocess.Popen(["explorer.exe", "/select," + str(h)], shell=False)
         except OSError as exc:
-            print("Не удалось открыть Chrome:",exc)
+            print("Не удалось открыть Проводник:", exc)
     return int(bool(report["issues"]))
 
 if __name__=="__main__":
