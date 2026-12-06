@@ -15,10 +15,12 @@ import sys
 
 ROOT = Path(__file__).resolve().parents[3]
 VERSION_DATA = Path(__file__).resolve().parents[1] / "data" / "versions"
+MAINTENANCE_CONFIG = Path(__file__).resolve().parents[1] / "config.json"
 PENIE = ROOT.parent
 sys.path.insert(0, str(PENIE / "_common"))
 from id3_io import read_text, split_multi  # noqa: E402
 from mutagen.id3 import ID3, TCOM, TIT1  # noqa: E402
+from repertoire_walk import excluded_names, marked_mp3s, walk_repertoire
 
 VERSION_PREFIX = "в-"
 MARKER = "֎"
@@ -97,20 +99,29 @@ def song_folder_info(folder: Path, separator: str = SEPARATOR):
     return title, artist, base, variant
 
 
+def version_song_folders(library: Path, marker: str = MARKER):
+    """Song folders at ANY depth, except maintenance exclusions and symlinks.
+
+    The editor and automated version stage share this source of candidates.
+    """
+    cfg = json.loads(MAINTENANCE_CONFIG.read_text(encoding="utf-8-sig"))
+    excluded = excluded_names(cfg)
+    for folder, filenames in walk_repertoire(library, excluded):
+        if folder == library or song_folder_info(folder) is None:
+            continue
+        tracks = marked_mp3s(folder, filenames, marker)
+        if tracks:
+            yield folder, tracks
+
+
 def cross_folder_suggestions(library: Path, marker: str = MARKER,
                              separator: str = SEPARATOR) -> list[dict]:
     """Report candidates only. Never use fuzzy matches to rewrite ID3."""
     from collections import defaultdict
     groups = defaultdict(list)
-    for folder in sorted((p for p in library.iterdir() if p.is_dir()),
-                         key=lambda p: (p.name.casefold(), p.name)):
+    for folder, files in version_song_folders(library, marker):
         info = song_folder_info(folder, separator)
         if info is None:
-            continue
-        files = sorted((p for p in folder.iterdir() if p.is_file()
-                        and p.suffix.casefold() == ".mp3" and marker in p.name),
-                       key=lambda p: (p.name.casefold(), p.name))
-        if not files:
             continue
         title, artist, base, variant = info
         groups[base.casefold()].append({"folder": str(folder), "title": title,
@@ -142,17 +153,12 @@ def duplicate_title_targets(library: Path, marker: str = MARKER,
     """Distinguish unqualified originals sharing a title across performers."""
     from collections import defaultdict
     groups = defaultdict(list)
-    for folder in library.iterdir():
-        if not folder.is_dir():
-            continue
+    for folder, _files in version_song_folders(library, marker):
         info = song_folder_info(folder, separator)
         if info is None:
             continue
         _, artist, base, variant = info
-        if variant:
-            continue
-        if any(p.is_file() and p.suffix.casefold() == ".mp3" and marker in p.name
-               for p in folder.iterdir()):
+        if not variant:
             groups[base.casefold()].append((folder, base, artist))
     targets = {}
     for originals in groups.values():
@@ -163,14 +169,11 @@ def duplicate_title_targets(library: Path, marker: str = MARKER,
 
 
 def planned_folders(library: Path, marker: str = MARKER, separator: str = SEPARATOR):
-    """Сканирование только: корень/папка песни/MP3; подпапки не трогаем."""
+    """Проверка всех папок песен, включая тематические и вложенные."""
     result = []
     duplicate_targets = duplicate_title_targets(library, marker, separator)
     pending_covers = {v["version"]["folder"]: v for v in cross_folder_suggestions(library, marker, separator)}
-    for folder in sorted((p for p in library.iterdir() if p.is_dir()), key=lambda p: (p.name.casefold(), p.name)):
-        files = sorted((p for p in folder.iterdir()
-                        if p.is_file() and p.suffix.casefold() == ".mp3" and marker in p.name),
-                       key=lambda p: (p.name.casefold(), p.name))
+    for folder, files in version_song_folders(library, marker):
         forced = duplicate_targets.get(str(folder))
         if len(files) < 2 and not forced:
             if not files or not legacy_work_tag(ID3(files[0])):
