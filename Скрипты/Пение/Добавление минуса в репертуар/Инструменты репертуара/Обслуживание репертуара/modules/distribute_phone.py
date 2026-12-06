@@ -21,6 +21,7 @@ PHONE_DATA = ROOT / "data" / "phone"
 APP_ROOT = ROOT.parents[1]
 sys.path.insert(0, str(APP_ROOT.parent))
 from _common.id3_io import clean, load_tags, read_txxx, phone_category
+from repertoire_walk import excluded_names, walk_repertoire, marked_mp3s
 
 CONFIG_FILE = ROOT / "config.json"
 LEGACY_STATE_FILE = PHONE_DATA / "syncthing_manifest.json"
@@ -89,7 +90,7 @@ def load_settings(file: Path) -> dict:
         "source": Path(cfg["source_root"]).resolve(),
         "target": Path(cfg["target_root"]).resolve(),
         "marker": marker,
-        "excluded_folders": {x.casefold() for x in folders},
+        "excluded_folders": excluded_names(cfg),
         "status_directories": status_dirs,
         "excluded_statuses": excluded_statuses,
         "thematic_subfolders": themes,
@@ -162,15 +163,11 @@ def build_plan(source: Path, excluded: set[str], marker: str,
     origins: dict[str, str] = {}
     errors: list[str] = []
     stats = Counter()
-    for current, dirs, files in os.walk(source, followlinks=False):
-        dirs[:] = [name for name in dirs if name.casefold() not in excluded and name.casefold() not in included_subfolders
-                  and not (Path(current) / name).is_symlink()
-                  and not getattr(Path(current) / name, "is_junction", lambda: False)()]
-        folder = Path(current)
+    for folder, files in walk_repertoire(source, excluded | included_subfolders):
         if folder == source:
             continue
         paths = [folder / name for name in files if not (folder / name).is_symlink()]
-        tagged = [p for p in paths if p.suffix.casefold() == ".mp3" and marker in p.name]
+        tagged = marked_mp3s(folder, files, marker)
         if not tagged:
             continue
         statuses: dict[Path, str] = {}
