@@ -4,6 +4,7 @@ import json
 import os
 from pathlib import Path
 from lyrics_core import inspect_file
+from repertoire_walk import excluded_names, walk_repertoire, marked_mp3s
 
 def main():
     parser = argparse.ArgumentParser()
@@ -13,18 +14,10 @@ def main():
     args = parser.parse_args()
     root = args.source.resolve()
     cfg = json.loads(args.config.read_text(encoding="utf-8-sig"))
-    excluded = {x.casefold() for x in cfg["excluded_folders"]} | {"+", "txt", "лирика — бэкап"}
+    excluded = excluded_names(cfg)
     report = {"issues": [], "warnings": [], "checked": 0}
-    def error(exc):
-        raise exc
-    for current, dirs, names in os.walk(root, followlinks=False, onerror=error):
-        folder = Path(current)
-        dirs[:] = [n for n in dirs if n.casefold() not in excluded
-                   and not (folder/n).is_symlink() and not getattr(folder/n,"is_junction",lambda:False)()]
-        for name in names:
-            path = folder / name
-            if path.suffix.casefold() != ".mp3" or cfg["filename_marker"] not in name or path.is_symlink():
-                continue
+    for folder, names in walk_repertoire(root, excluded):
+        for path in marked_mp3s(folder, names, cfg["filename_marker"]):
             report["checked"] += 1
             rel = path.relative_to(root).as_posix()
             try:
