@@ -61,14 +61,17 @@ def canonical_lrc(text: str):
     Do not mask malformed lyrics, changed words or changed timestamps.
     """
     parsed = parse_lrc(text)
-    if parsed is None:
-        chunks = re.split(r";\s*(?=\[\d+:\d{1,2}(?:[.:]\d{1,3})?\])", text)
-        if len(chunks) < 2:
-            return None
+    # A semicolon followed by a new LRC timestamp may be consumed by
+    # parse_lrc as part of the preceding line's lyric. Split before trusting it.
+    chunks = re.split(r";\s*(?=\[\d+:\d{1,2}(?:[.:]\d{1,3})?\])", text)
+    if len(chunks) > 1:
         values = [parse_lrc(chunk.strip()) for chunk in chunks]
-        if any(value is None for value in values) or any(value != values[0] for value in values[1:]):
-            return None
-        parsed = values[0]
+        if all(value is not None for value in values) and all(
+            value == values[0] for value in values[1:]
+        ):
+            parsed = values[0]
+    if parsed is None:
+        return None
     # Already-valid USLT may also contain repeated full timed sequences.
     for size in range(1, len(parsed) // 2 + 1):
         if len(parsed) % size == 0:
