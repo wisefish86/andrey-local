@@ -115,23 +115,19 @@ def run(args):
         if args.only_lyrics:
             run_step("Организация файлов и LRC","update_lyrics.py",["--source",str(root),"--no-html"],"lyrics",True)
         else:
-            # First migrate the TXT/loose plus files, then process tags and LRC.
-            # Preview: no file moves are performed. The LRC stage plans against
-            # the ORIGINAL filesystem, so it must run in "all" mode to include
-            # proposed moves virtually. The archive stage is informational only.
+            # Preview must not move files. The archive stage builds a plan; the
+            # downstream LRC stage plans its own archive virtually in "all".
             archive_ok=run_step("Организация папок и плюсовок","update_lyrics.py",
                                 ["archive","--source",str(root),"--no-html"],"archive",True)
             if args.apply and not archive_ok:
-                report["stages"].append({"name":"Синхронизация версий / лирика / телефон",
-                                         "status":"skipped","summary":{"Причина":"Не удалось завершить организацию папок"}})
+                report["stages"].append({"name":"Остальные модули","status":"skipped",
+                                         "summary":{"Причина":"Не завершена организация папок"}})
             else:
                 version_ok=run_step("Синхронизация версий","sync_versions.py",["--root",str(root),"--safe-only"],"versions",True)
                 audit_ok=run_step("Встроенная лирика","check_lyrics.py",["--source",str(root),"--config",str(CONFIG)],"audit")
                 lyrics_mode="update" if args.apply else "all"
                 lyrics_ok=run_step("Создание и обновление LRC","update_lyrics.py",
                                    [lyrics_mode,"--source",str(root),"--no-html"],"lyrics",True)
-                # Preview is independent, whereas apply changes phone only if
-                # all required stages succeeded.
                 if not args.apply or (archive_ok and version_ok and audit_ok and lyrics_ok):
                     run_step("Распределение для телефона","distribute_phone.py",["--config",str(CONFIG)],"phone",True)
                 else:
