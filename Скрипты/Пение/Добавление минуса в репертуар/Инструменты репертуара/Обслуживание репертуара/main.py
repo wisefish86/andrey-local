@@ -124,7 +124,7 @@ def run(args):
                                          "summary":{"Причина":"Не завершена организация папок"}})
             else:
                 version_ok=run_step("Синхронизация версий","sync_versions.py",["--root",str(root),"--safe-only"],"versions",True)
-                audit_ok=run_step("Встроенная лирика","check_lyrics.py",["--source",str(root),"--config",str(CONFIG)],"audit")
+                audit_ok=run_step("Встроенная лирика","check_lyrics.py",["--source",str(root),"--config",str(CONFIG)],"audit",True)
                 lyrics_mode="update" if args.apply else "all"
                 lyrics_ok=run_step("Создание и обновление LRC","update_lyrics.py",
                                    [lyrics_mode,"--source",str(root),"--no-html"],"lyrics",True)

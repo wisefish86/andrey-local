@@ -112,6 +112,14 @@ def unique_nonempty(values):
     return unique
 
 
+def caret_only(s, u):
+    """Only explicit vocal caret annotations may be auto-synchronized."""
+    return bool(s and u and s != u and len(s) == len(u) and all(
+        sm == um and st.replace("^", "") == ut.replace("^", "")
+        for (sm, st), (um, ut) in zip(s, u)
+    ))
+
+
 def inspect_file(path: Path):
     try:
         tags = ID3(path)
@@ -158,6 +166,9 @@ def inspect_file(path: Path):
     u = u_values[0]
     if s == u:
         return Entry(path, "Совпадает", sylt_frames=sylts, uslt_frames=uslts, sylt_lines=s, uslt_lines=u)
+    if caret_only(s, u) and all(f.format == 2 and f.type == 1 for f in sylts):
+        return Entry(path, "Обновление пометок", "USLT: изменены только вокальные пометки ^; обновить SYLT",
+                     sylts, uslts, s, u)
     text_diff = [x[1] for x in s] != [x[1] for x in u]
     time_diff = [x[0] for x in s] != [x[0] for x in u]
     kinds = " и ".join(x for x, yes in (("текст", text_diff), ("тайминг", time_diff)) if yes)

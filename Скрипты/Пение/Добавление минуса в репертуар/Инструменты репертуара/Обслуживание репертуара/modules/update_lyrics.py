@@ -11,6 +11,7 @@ import shutil
 import subprocess
 from html_report import render_report
 from lyric_compare import compare
+from lyrics_core import canonical_lrc, caret_only
 from repertoire_walk import excluded_names, walk_repertoire, marked_mp3s
 from collections import Counter
 from datetime import datetime
@@ -364,7 +365,11 @@ def main():
                     continue
                 # A known unchanged generated file may follow a legitimate MP3
                 # update. Unknown or manually edited files need a choice.
-                if key not in managed or oldsha != managed[key]["sha"]:
+                # A matching timed sidecar with only caret edits is a routine
+                # update from embedded lyrics, including previously unowned LRC.
+                annotation_update = caret_only(canonical_lrc(decode(dest)),
+                                               canonical_lrc(data.decode("utf-8")))
+                if not annotation_update and (key not in managed or oldsha != managed[key]["sha"]):
                     reason = ("Различаются временные метки" if difference["kind"] == "timing"
                               else "Различается текст песни")
                     warnings.append({"file":key,"reason":reason+"; существующий LRC сохранён",
