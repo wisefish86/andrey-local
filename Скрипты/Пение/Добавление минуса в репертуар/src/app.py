@@ -1616,10 +1616,9 @@ class MainWindow(QMainWindow):
             self.rename_folder.setChecked(
                 bool(self.config["folder"].get("rename_default", True))
             )
-            self.move_folder.setEnabled(not already_final_folder)
+            self.move_folder.setEnabled(True)
             self.move_folder.setChecked(
-                not already_final_folder
-                and bool(self.config["folder"].get("move_to_library_default", True))
+                bool(self.config["folder"].get("move_to_library_default", True))
             )
             self.move_folder.setToolTip(
                 "Если снять галочку, папка останется на текущем месте."
@@ -2268,6 +2267,15 @@ class MainWindow(QMainWindow):
                 os.path.abspath(str(right))
             )
 
+    def _routed_parent(self, library_root):
+        from folder_routing import route_parent
+        values = {}
+        for field_id in ("audience", "situations"):
+            field = self.field_defs[field_id]
+            values[field_id] = self._get_control_values(field, self.controls[field_id])
+        audience = next(iter(values["audience"]), "")
+        return route_parent(library_root, self.config["folder"].get("routing", {}), audience, values["situations"])
+
     def _folder_action_plan(self) -> dict[str, Any]:
         if not self.current_path:
             return {"mode": "none", "target": None, "source": None}
@@ -2294,7 +2302,7 @@ class MainWindow(QMainWindow):
                 return {"mode": "none", "target": None, "source": current_folder}
             if not requested_name:
                 raise ValueError("Имя папки песни пустое.")
-            target = library_root / requested_name
+            target = self._routed_parent(library_root) / requested_name
             return {
                 "mode": "move_file_from_staging",
                 "target": target,
@@ -2305,7 +2313,7 @@ class MainWindow(QMainWindow):
             final_name = requested_name if rename_requested else current_folder.name
             if not final_name:
                 raise ValueError("Имя папки песни пустое.")
-            target = library_root / final_name
+            target = self._routed_parent(library_root) / final_name
             if self._same_path(target, current_folder):
                 return {"mode": "none", "target": None, "source": current_folder}
             return {
@@ -2424,6 +2432,15 @@ class MainWindow(QMainWindow):
             if INVALID_WIN_CHARS.search(folder_name) or folder_name.endswith((" ", ".")):
                 raise ValueError("В имени папки есть запрещённые для Windows символы.")
 
+        if folder_target and action['mode'] in {'move_folder', 'move_and_rename_folder', 'move_file_from_staging'}:
+            root = Path(self.config['paths']['library_root']).resolve()
+            if not folder_target.resolve().is_relative_to(root):
+                raise ValueError('Папка назначения вне основного репертуара.')
+            for parent in (folder_target.parent, *folder_target.parent.parents):
+                if parent == root:
+                    break
+                if parent.is_symlink() or getattr(parent, 'is_junction', lambda: False)():
+                    raise ValueError('Категория является ссылкой: ' + str(parent))
         if (
             folder_target
             and not self._same_path(folder_target, current_folder)
@@ -2837,6 +2854,7 @@ class MainWindow(QMainWindow):
 
             folder_mode = folder_action.get("mode", "none")
             if folder_mode == "move_file_from_staging":
+                folder_target.parent.mkdir(parents=True, exist_ok=True)
                 folder_target.mkdir(parents=False, exist_ok=False)
                 target_file = folder_target / working_path.name
                 working_path = Path(shutil.move(str(working_path), str(target_file)))
@@ -2845,6 +2863,7 @@ class MainWindow(QMainWindow):
                 and folder_target
                 and not self._same_path(folder_target, original_folder)
             ):
+                folder_target.parent.mkdir(parents=True, exist_ok=True)
                 moved_folder = Path(shutil.move(str(original_folder), str(folder_target)))
                 working_path = moved_folder / working_path.name
 
