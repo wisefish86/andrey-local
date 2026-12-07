@@ -39,11 +39,17 @@ def walk_repertoire(root: Path, excluded: set[str]):
         yield folder, filenames
 
 
+def study_material(path: Path) -> bool:
+    """An arbitrary filename prefixed with @ is never a working lyric/track."""
+    return path.name.startswith("@")
+
+
 def marked_mp3s(folder: Path, filenames: list[str], marker: str) -> list[Path]:
     return sorted(
         (folder / name for name in filenames
          if (folder / name).suffix.casefold() == ".mp3"
          and marker in name
+         and not study_material(folder / name)
          and (folder / name).is_file()
          and not linked(folder / name)),
         key=lambda p: p.name.casefold(),

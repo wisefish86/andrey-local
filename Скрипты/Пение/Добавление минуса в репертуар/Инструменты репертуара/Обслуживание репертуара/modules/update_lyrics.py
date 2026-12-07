@@ -13,7 +13,7 @@ from html_report import render_report
 from lyric_compare import compare
 from mutagen.id3 import ID3, ID3NoHeaderError, USLT
 from lyrics_core import canonical_lrc, zero_only, parse_lrc, authoritative_sylt, to_lrc
-from repertoire_walk import excluded_names, walk_scope, song_scope, marked_mp3s
+from repertoire_walk import excluded_names, walk_scope, song_scope, marked_mp3s, study_material
 from collections import Counter
 from datetime import datetime
 from pathlib import Path
@@ -193,7 +193,7 @@ def main():
     for folder, names in walk_scope(root, excluded, scope):
         if folder == root:
             continue
-        paths = [folder / n for n in names if not linked(folder / n) and (folder / n).is_file()]
+        paths = [folder / n for n in names if not study_material(folder / n) and not linked(folder / n) and (folder / n).is_file()]
         mp3s = marked_mp3s(folder, names, marker)
         if not mp3s:
             continue
@@ -216,7 +216,7 @@ def main():
                         here = Path(current_archive)
                         adirs[:] = [n for n in adirs if not linked(here / n)]
                         legacy_dirs.add(rel(here))
-                        legacy.extend(here / n for n in anames if not linked(here / n) and (here / n).is_file())
+                        legacy.extend(here / n for n in anames if not study_material(here / n) and not linked(here / n) and (here / n).is_file())
                 moves = [(p, plusdir / BACKUP_DIR / p.relative_to(archivedir)
                           if p.suffix.lower() == ".lrc" and BACKUP_DIR.casefold() not in {x.casefold() for x in p.relative_to(archivedir).parts[:-1]}
                           else plusdir / p.relative_to(archivedir)) for p in legacy]
@@ -252,7 +252,7 @@ def main():
             archived = []
             groups = {}
             if archivedir.is_dir():
-                archived.extend(p for p in archivedir.iterdir() if p not in moved_sources and p.is_file() and not linked(p) and p.suffix.lower() == ".txt")
+                archived.extend(p for p in archivedir.iterdir() if p not in moved_sources and p.is_file() and not study_material(p) and not linked(p) and p.suffix.lower() == ".txt")
             if plusdir.is_dir():
                 for pc, pd, pn in os.walk(plusdir, followlinks=False, onerror=walk_error):
                     pf = Path(pc)
@@ -264,9 +264,9 @@ def main():
                     continue
                 groups.setdefault(dest.parent, {})[dest] = origin
             for pf, local in groups.items():
-                texts = [q for q in local if q.suffix.lower() in EXT
+                texts = [q for q in local if not study_material(q) and q.suffix.lower() in EXT
                          and not (q.suffix.lower() == ".lrc" and q.stem.casefold() in {"txt", "лирика бэкап", "лирика — бэкап"})]
-                audio = [q for q in local if q.suffix.lower() == ".mp3" and marker not in q.name]
+                audio = [q for q in local if not study_material(q) and q.suffix.lower() == ".mp3" and marker not in q.name]
                 archived.extend(local[q] for q in texts)
                 if not audio and not texts:
                     continue
@@ -429,6 +429,8 @@ def main():
             actions.append({"action":"keep" if oldsha == newsha else "write","file":key,"sha":newsha,"oldsha":oldsha,"mp3":mp3,"source":source})
         # Remove stale output only when its associated MP3 is gone, never on a failed lyrics read.
         for key, record in managed.items():
+            if study_material(Path(key)) or study_material(Path(record['mp3'])):
+                continue
             if scope is not None and Path(key).parent != scope.relative_to(root):
                 continue
             if key in desired or key in protected_old:

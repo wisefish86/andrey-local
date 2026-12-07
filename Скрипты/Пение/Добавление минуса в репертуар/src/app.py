@@ -1166,6 +1166,10 @@ class MainWindow(QMainWindow):
             ),
             4, 1,
         )
+        rules = QLabel("֎ — минусовка · @ в начале имени — учебный материал (не обрабатывается)")
+        rules.setWordWrap(True)
+        rules.setToolTip("Например: @ Перевод.txt, @ Произношение.txt, @ Первый куплет.mp3. Название после @ произвольное.")
+        tools_layout.addWidget(rules, 9, 0, 1, 2)
         tools_layout.addWidget(
             tool_button(
                 "ⓘ Справка по программе",
@@ -2304,6 +2308,8 @@ class MainWindow(QMainWindow):
     def _validate(self) -> tuple[Path, dict[str, Any], Path]:
         if not self.current_path or not self.current_path.is_file():
             raise ValueError("Исходный MP3 не найден.")
+        if self.current_path.name.startswith("@"):
+            raise ValueError("Учебный файл @ не является рабочей минусовкой.")
         if self.invalid_fields:
             details = []
             for field_id, values in self.invalid_fields.items():
@@ -2333,6 +2339,8 @@ class MainWindow(QMainWindow):
         if "֎" not in stem:
             stem = stem.rstrip() + " ֎"
             self.filename.setText(stem)
+        if stem.startswith("@"):
+            raise ValueError("Префикс @ зарезервирован для учебных материалов.")
         filename = stem + ".mp3"
         if INVALID_WIN_CHARS.search(filename[:-4]) or filename[:-4].endswith((" ", ".")):
             raise ValueError("В имени MP3 есть запрещённые для Windows символы или недопустимое окончание.")
@@ -3037,6 +3045,9 @@ class MainWindow(QMainWindow):
         path = Path(path_str)
         if not path.is_file() or path.suffix.lower() != ".mp3":
             QMessageBox.warning(self, "Не MP3", "Для плюса сейчас поддерживается MP3.")
+            return
+        if path.name.startswith("@"):
+            QMessageBox.warning(self, "Учебный материал", "Файл @ не является обычной плюсовкой. Храни его в папке +.")
             return
         self.plus_path = path
         self.plus_path_label.setText(str(path))

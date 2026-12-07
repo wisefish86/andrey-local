@@ -21,7 +21,7 @@ PHONE_DATA = ROOT / "data" / "phone"
 APP_ROOT = ROOT.parents[1]
 sys.path.insert(0, str(APP_ROOT.parent))
 from _common.id3_io import clean, load_tags, read_txxx, phone_category
-from repertoire_walk import excluded_names, walk_repertoire, marked_mp3s
+from repertoire_walk import study_material, excluded_names, walk_repertoire, marked_mp3s
 
 CONFIG_FILE = ROOT / "config.json"
 LEGACY_STATE_FILE = PHONE_DATA / "syncthing_manifest.json"
@@ -174,7 +174,7 @@ def build_plan(source: Path, excluded: set[str], marker: str,
         assignments: dict[Path, str] = {}
         try:
             for p in paths:
-                if p.suffix.casefold() == ".mp3":
+                if p.suffix.casefold() == ".mp3" and not study_material(p):
                     tags = load_tags(p)
                     values = read_txxx(tags, "TXXX:OCCASION")
                     statuses[p] = (clean(values[0]) if values else "").casefold()
@@ -200,9 +200,9 @@ def build_plan(source: Path, excluded: set[str], marker: str,
                     if item.is_file() and not item.is_symlink() and item.suffix.casefold() in {".mp3", ".lrc", ".txt"}:
                         if item.suffix.casefold() == ".lrc" and item.stem.casefold() in backup_names | {"txt"}:
                             continue
-                        if marker in item.name:
+                        if marker in item.name and not study_material(item):
                             continue
-                        if item.suffix.casefold() == ".mp3":
+                        if item.suffix.casefold() == ".mp3" and not study_material(item):
                             try:
                                 values = read_txxx(load_tags(item), "TXXX:OCCASION")
                                 if values and clean(values[0]).casefold() in excluded_statuses:
@@ -216,7 +216,7 @@ def build_plan(source: Path, excluded: set[str], marker: str,
             for path in paths + companions:
                 if not path.is_file():
                     continue
-                if path.parent == folder and path.suffix.casefold() == ".mp3":
+                if path.parent == folder and path.suffix.casefold() == ".mp3" and not study_material(path):
                     st = statuses[path]
                     if st in excluded_statuses:
                         continue
@@ -224,7 +224,7 @@ def build_plan(source: Path, excluded: set[str], marker: str,
                         continue
                     # Other MP3 files without the main marker are companion files
                     # (for example, pluses) and belong alongside this song.
-                if path.parent == folder and path.suffix.casefold() in {".lrc", ".txt"} and marker in path.name:
+                if path.parent == folder and path.suffix.casefold() in {".lrc", ".txt"} and marker in path.name and not study_material(path):
                     matching = next((p for p in tagged if p.stem.casefold() == path.stem.casefold()), None)
                     if matching is not None and assignments.get(matching) != category:
                         continue
