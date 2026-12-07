@@ -445,6 +445,42 @@ class CollapsibleSection(QWidget):
         self.body_layout.addLayout(layout)
 
 
+class LyricsDropEdit(QPlainTextEdit):
+    """Read dropped local text files instead of inserting file URLs."""
+    def canInsertFromMimeData(self, source):
+        if source.hasUrls():
+            urls = source.urls()
+            return len(urls) == 1 and urls[0].isLocalFile() and Path(urls[0].toLocalFile()).suffix.lower() in {".txt", ".lrc"}
+        return super().canInsertFromMimeData(source)
+
+    def insertFromMimeData(self, source):
+        if not source.hasUrls():
+            super().insertFromMimeData(source)
+            return
+        if not self.canInsertFromMimeData(source):
+            return
+        path = Path(source.urls()[0].toLocalFile())
+        try:
+            raw = path.read_bytes()
+            if raw.startswith((b"\xff\xfe", b"\xfe\xff")):
+                text = raw.decode("utf-16")
+            else:
+                try:
+                    text = raw.decode("utf-8-sig")
+                except UnicodeDecodeError:
+                    text = raw.decode("cp1251")
+            if "\x00" in text:
+                raise ValueError("Неподдерживаемая кодировка текста.")
+        except (OSError, UnicodeError, ValueError) as exc:
+            QMessageBox.warning(self, "Не удалось прочитать текст", str(exc))
+            return
+        if self.toPlainText().strip() and self.toPlainText() != text:
+            answer = QMessageBox.question(self, "Заменить текст песни?", "Заменить текущий текст содержимым файла " + path.name + "?", QMessageBox.Yes | QMessageBox.No, QMessageBox.No)
+            if answer != QMessageBox.Yes:
+                return
+        self.setPlainText(text)
+
+
 class PlusDropFrame(QFrame):
     fileDropped = Signal(str)
 
@@ -924,8 +960,9 @@ class MainWindow(QMainWindow):
         lyrics_top.addWidget(self.lyrics_count_label)
 
         lyrics_cfg = self.config.get("lyrics", {})
-        self.lyrics_edit = QPlainTextEdit()
-        self.lyrics_edit.setPlaceholderText("Вставь сюда обычный текст песни…")
+        self.lyrics_edit = LyricsDropEdit()
+        self.lyrics_edit.setPlaceholderText("Вставь текст песни или перетащи сюда файл TXT / LRC…")
+        self.lyrics_edit.setToolTip("Перетащи TXT или LRC: будет вставлено содержимое файла, а не путь к нему.")
         self.lyrics_edit.setMinimumHeight(int(lyrics_cfg.get("min_height", 280)))
         self.lyrics_edit.setMaximumHeight(int(lyrics_cfg.get("max_height", 420)))
         self.lyrics_edit.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
@@ -947,6 +984,10 @@ class MainWindow(QMainWindow):
         sylt_hint.setObjectName("muted")
 
         lyrics_layout.addLayout(lyrics_top)
+        lyrics_hint = QLabel("Можно перетащить сюда TXT или LRC — содержимое файла загрузится в поле текста.")
+        lyrics_hint.setObjectName("muted")
+        lyrics_hint.setWordWrap(True)
+        lyrics_layout.addWidget(lyrics_hint)
         lyrics_layout.addWidget(self.lyrics_edit)
         lyrics_layout.addWidget(lyrics_hint)
         if bool(lyrics_cfg.get("show_synced", True)):
