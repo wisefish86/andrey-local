@@ -883,12 +883,14 @@ class MainWindow(QMainWindow):
         grid.addWidget(self.reset_folder_btn, 9, 5)
 
         self.rename_folder = CheckmarkBox("Переименовать папку песни по шаблону")
-        self.move_folder = CheckmarkBox("Перенести папку песни в основной репертуар")
+        self.move_folder = CheckmarkBox("Перенести в репертуар по категории")
         grid.addWidget(self.rename_folder, 10, 1, 1, 2)
         grid.addWidget(self.move_folder, 10, 3, 1, 3)
 
         self.target_label = wrap_path_label(QLabel(""))
         self.target_label.setObjectName("muted")
+        self.target_label.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        self.target_label.setWordWrap(True)
         grid.addWidget(self.target_label, 11, 1, 1, 5)
 
         song_section.add_widget(song_widget)
@@ -1734,6 +1736,9 @@ class MainWindow(QMainWindow):
         self._set_invalid_state(field, control, invalid)
         self._update_attention_label(field, control)
         self._update_tags_section_status()
+        if field["id"] in {"audience", "situations"} and hasattr(self, "target_label"):
+            if all(key in self.controls for key in ("audience", "situations")):
+                self._update_target_preview()
 
     def _update_attention_label(self, field, control):
         label = self.field_labels.get(field["id"])
@@ -2339,15 +2344,19 @@ class MainWindow(QMainWindow):
     def _update_target_preview(self):
         if not self.current_path:
             self.target_label.setText("")
+            self.target_label.setToolTip("")
             return
         try:
             action = self._folder_action_plan()
         except Exception as exc:
             self.target_label.setText(f"⚠ {exc}")
+            self.target_label.setToolTip("")
             return
 
         mode = action["mode"]
         target = action["target"]
+        destination = target or self.current_path.parent
+        self.target_label.setToolTip(str(destination))
         if mode == "none":
             self.target_label.setText(f"Папка: без изменений · {self.current_path.parent}")
         elif mode == "rename_folder":
