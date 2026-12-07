@@ -810,7 +810,8 @@
     "files_folder": "Files",
     "open_after_create": true,
     "files_copy_remove_marker_only": true,
-    "learn_folder": "Learn"
+    "learn_folder": "Learn",
+    "video_folder": "Video"
   },
   "ui": {
     "sections": [

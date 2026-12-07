@@ -1134,6 +1134,10 @@ class MainWindow(QMainWindow):
         self.learn_btn.setToolTip("Создать или открыть подпапку Learn для материалов разучивания песни")
         self.learn_btn.clicked.connect(self.create_learn_folder)
         file_tools_layout.addWidget(self.learn_btn)
+        self.video_btn = QPushButton("📁 Video")
+        self.video_btn.setToolTip("Создать или открыть подпапку Video для видео песни")
+        self.video_btn.clicked.connect(self.create_video_folder)
+        file_tools_layout.addWidget(self.video_btn)
         self.files_copy_btn = QPushButton("✂ Копия в Files")
         self.files_copy_btn.setToolTip("Создать подпапку Files и скопировать туда текущий MP3, убрав из имени символ ֎")
         self.files_copy_btn.clicked.connect(self.copy_to_files_folder)
@@ -1383,6 +1387,7 @@ class MainWindow(QMainWindow):
         self._set_length(self.config["filename"].get("length_default", ""))
         self.additions_btn.setEnabled(False)
         self.learn_btn.setEnabled(False)
+        self.video_btn.setEnabled(False)
         self.files_copy_btn.setEnabled(False)
         self.upload_plus_btn.setEnabled(False)
 
@@ -1633,6 +1638,7 @@ class MainWindow(QMainWindow):
         self.open_folder_btn.setEnabled(True)
         self.additions_btn.setEnabled(True)
         self.learn_btn.setEnabled(True)
+        self.video_btn.setEnabled(True)
         self.files_copy_btn.setEnabled(True)
         self.foobar_btn.setEnabled(True)
         self.refresh_analysis_btn.setEnabled(True)
@@ -3848,6 +3854,9 @@ class MainWindow(QMainWindow):
     def create_learn_folder(self):
         self._create_song_subfolder("learn_folder", "Learn")
 
+    def create_video_folder(self):
+        self._create_song_subfolder("video_folder", "Video")
+
     def copy_to_files_folder(self):
         if not self.current_path:
             return
@@ -3937,6 +3946,7 @@ class MainWindow(QMainWindow):
         self.open_folder_btn.setEnabled(False)
         self.additions_btn.setEnabled(False)
         self.learn_btn.setEnabled(False)
+        self.video_btn.setEnabled(False)
         self.files_copy_btn.setEnabled(False)
         self.foobar_btn.setEnabled(False)
         self.refresh_analysis_btn.setEnabled(False)
