@@ -493,7 +493,7 @@ class PlusDropFrame(QFrame):
         self.label = wrap_path_label(QLabel("Перетащи сюда плюс (MP3)"))
         self.label.setAlignment(Qt.AlignCenter)
         self.label.setObjectName("dropTitle")
-        hint = QLabel("Перетащи MP3 — подготовка и FTP после сохранения")
+        hint = QLabel("Перетащи MP3 — после выбора текста подготовка и FTP сразу")
         hint.setAlignment(Qt.AlignCenter)
         hint.setObjectName("muted")
         layout.addWidget(self.label)
@@ -681,6 +681,7 @@ class MainWindow(QMainWindow):
         self.discarded_schema_values: dict[str, list[str]] = {}
         self.plus_path: Path | None = None
         self._selected_pluses = {}
+        self._prepared_upload = None
         self._pending_post_save = None
         self._plus_upload_in_progress = False
         self.network_manager = QNetworkAccessManager(self)
@@ -1114,7 +1115,7 @@ class MainWindow(QMainWindow):
         plus_actions.addWidget(text_btn)
         plus_actions.addWidget(remove_btn)
         plus_form.addRow(plus_actions)
-        hint = QLabel("֎ — минусовка. @ в начале имени — учебный материал; имя после @ произвольное. Плюсы и тексты перемещаются в + при сохранении.")
+        hint = QLabel("֎ — минусовка. @ в начале имени — учебный материал; имя после @ произвольное. Плюсы и тексты подготавливаются сразу после выбора текста.")
         hint.setWordWrap(True)
         plus_form.addRow(hint)
         plus_form.addRow("Ссылка на плюс", url_row)
@@ -1463,6 +1464,7 @@ class MainWindow(QMainWindow):
 
         if self.current_path != path and not self._plus_upload_in_progress:
             self._selected_pluses.clear()
+            self._prepared_upload = None
             self.plus_choice.clear()
             self.plus_path = None
         self.current_path = path
@@ -2929,9 +2931,10 @@ class MainWindow(QMainWindow):
                             self.plus_choice.addItem(p.name, str(p))
                         self.plus_choice.setCurrentIndex(self.plus_choice.findData(str(final_plus)))
                     self._select_primary_plus(self.plus_choice.currentIndex())
-                    self._pending_post_save = (original_path, working_path, original_tags_snapshot, summary)
-                    self.upload_plus()
-                    return
+                    if self._prepared_upload != (hashlib.sha256(final_plus.read_bytes()).hexdigest(), self.source_url.text().strip()):
+                        self._pending_post_save = (original_path, working_path, original_tags_snapshot, summary)
+                        self.upload_plus()
+                        return
             self._offer_repertoire_updates_after_save(
                 original_path, working_path, original_tags_snapshot, summary
             )
@@ -3190,6 +3193,44 @@ class MainWindow(QMainWindow):
         self.plus_text_label.setText(str(text) if text else "Нет выбранного текста; проверим встроенную лирику")
         self.upload_plus_btn.setEnabled(bool(self.plus_path and self.current_path and not self._plus_upload_in_progress))
 
+    def _prepare_selected_plus_now(self, path):
+        """Prepare a verified local plus before allowing upload."""
+        if not self.current_path or not self.current_path.is_file():
+            raise ValueError("Сначала выбери минусовку.")
+        if self._plus_upload_in_progress:
+            raise ValueError("Дождись завершения текущей FTP-загрузки.")
+        text = self._selected_pluses.get(path)
+        if not text:
+            return False
+        from plus_preparation import prepare_plus
+        folder = self.current_path.parent
+        root = Path(self.config["paths"]["library_root"])
+        staging = Path(self.config["paths"]["staging_root"])
+        if self._same_path(folder, staging) or self._same_path(folder, root):
+            # Shared staging: isolate each song, never mix unrelated pluses.
+            key = hashlib.sha256(str(self.current_path.resolve()).casefold().encode("utf-8")).hexdigest()[:20]
+            plusdir = staging / "+" / key
+        else:
+            plusdir = folder / "+"
+        target, txt = prepare_plus(path, text, plusdir, APP_ROOT / "data" / "plus_import_backups")
+        index = self.plus_choice.findData(str(path))
+        self._selected_pluses.pop(path, None)
+        self._selected_pluses[target] = txt
+        with QSignalBlocker(self.plus_choice):
+            if index >= 0:
+                self.plus_choice.setItemData(index, str(target))
+        self._select_primary_plus(self.plus_choice.currentIndex())
+        self.plus_drop.label.setText("✓ Плюс и текст подготовлены")
+        if self.plus_path == target and self.config.get("plus_upload", {}).get("auto_upload_on_select", True):
+            self.upload_plus()
+        return True
+
+    def _try_prepare_plus_now(self, path):
+        try:
+            self._prepare_selected_plus_now(path)
+        except Exception as exc:
+            QMessageBox.warning(self, "Подготовка плюса", str(exc))
+
     def _choose_plus_text(self):
         if not self.plus_path:
             return
@@ -3201,6 +3242,7 @@ class MainWindow(QMainWindow):
                 return
             self._selected_pluses[self.plus_path] = text
             self._select_primary_plus(self.plus_choice.currentIndex())
+            self._try_prepare_plus_now(self.plus_path)
 
     def _remove_selected_plus(self):
         index = self.plus_choice.currentIndex()
@@ -3228,8 +3270,10 @@ class MainWindow(QMainWindow):
                 text = Path(selected)
         self._selected_pluses[path] = text
         self.plus_choice.addItem(path.name, str(path))
-        self.plus_drop.label.setText(f"Выбрано плюсовок: {len(self._selected_pluses)} · сохранение подготовит файлы")
+        self.plus_drop.label.setText(f"Выбрано плюсовок: {len(self._selected_pluses)} · выбери текст")
         self._select_primary_plus(self.plus_choice.currentIndex())
+        if text:
+            self._try_prepare_plus_now(path)
 
     def _ftp_password(self) -> str:
         cfg = self.config.get("plus_upload", {})
@@ -3331,6 +3375,7 @@ class MainWindow(QMainWindow):
         self._plus_upload_in_progress = True
         self._upload_target_mp3 = self.current_path
         self._upload_target_plus = self.plus_path
+        self._upload_digest = hashlib.sha256(self.plus_path.read_bytes()).hexdigest()
         self._plus_worker = PlusUploadWorker(self.plus_path, cfg, parent=self)
         self._plus_worker.detail.connect(self._on_plus_upload_detail)
         self._plus_worker.completed.connect(self._on_plus_upload_completed)
@@ -3361,6 +3406,7 @@ class MainWindow(QMainWindow):
             self._on_plus_upload_failed(f"FTP успешен, но WOAS не записан: {exc}")
             return
         self.source_url.setText(url)
+        self._prepared_upload = (self._upload_digest, url)
         self._update_plus_delete_enabled()
         self.plus_drop.label.setText("✓ Плюс на FTP · WOAS сохранён")
         self.status.setText("Плюс уже был на FTP; WOAS сохранён." if outcome == "existing"
