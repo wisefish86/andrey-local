@@ -123,6 +123,19 @@ def run(args):
         elif args.only_lyrics:
             run_step("Организация файлов и LRC","update_lyrics.py",["--source",str(root),"--no-html"],"lyrics",True)
         else:
+            from organize_categories import plan as category_plan, execute as category_execute
+            category_name = "Распределение папок по категориям"
+            rows = category_plan(root, cfg, appcfg)
+            planned = sum(row["status"] == "move" for row in rows)
+            if args.apply:
+                category_execute(root, rows)
+            report["category_moves"] = rows
+            for row in rows:
+                if row["status"] in {"review", "error"}:
+                    add("warnings" if row["status"] == "review" else "issues", category_name, row["reason"], rel(row["source"]))
+            category_ok = not any(row["status"] == "error" for row in rows)
+            report["stages"].append({"name":category_name, "status":"partial" if not category_ok else ("review" if any(row["status"] == "review" for row in rows) else "ok"), "summary":{"Папок проверено":len(rows),"Переносов по плану":planned,"Перемещено":sum(row["status"] == "moved" for row in rows)}})
+            atomic(run_dir/"categories.json",json.dumps(rows,ensure_ascii=False,indent=2).encode("utf-8"))
             # Preview must not move files. The archive stage builds a plan; the
             # downstream LRC stage plans its own archive virtually in "all".
             archive_ok=run_step("Организация папок и плюсовок","update_lyrics.py",
@@ -136,7 +149,7 @@ def run(args):
                 lyrics_mode="update" if args.apply else "all"
                 lyrics_ok=run_step("Создание и обновление LRC","update_lyrics.py",
                                    [lyrics_mode,"--source",str(root),"--no-html"],"lyrics",True)
-                if not args.apply or (archive_ok and version_ok and audit_ok and lyrics_ok):
+                if not args.apply or (category_ok and archive_ok and version_ok and audit_ok and lyrics_ok):
                     run_step("Распределение для телефона","distribute_phone.py",["--config",str(CONFIG)],"phone",True)
                 else:
                     report["stages"].append({"name":"Распределение для телефона","status":"skipped",

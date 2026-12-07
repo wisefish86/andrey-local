@@ -104,6 +104,11 @@ def render_report(report, json_path):
                   "delete":"Очистка устаревших"}
         return "".join(f"<tr><td>{esc(labels.get(k,k))}</td><td>{esc(v)}</td></tr>"
                        for k, v in values.items()) or "<tr><td>Нет действий</td><td>0</td></tr>"
+    category_rows = [r for r in report.get("category_moves", []) if r.get("status") in {"move", "moved"}]
+    category_html = ""
+    if category_rows:
+        category_html = '<section class="panel"><h2>Перемещения папок по категориям</h2><table><tr><th>Откуда</th><th>Куда</th><th>Состояние</th></tr>' + "".join(
+            f'<tr><td>{esc(r["source"])}</td><td>{esc(r["target"])}</td><td>{"Перемещено" if r["status"] == "moved" else "Запланировано"}</td></tr>' for r in category_rows) + '</table></section>'
     stage_html = "".join(f'<section class="panel"><h2>{esc(s["name"])}</h2><p>{esc(s["status"])}</p><table>{counts(s.get("summary", {}))}</table></section>' for s in report.get("stages", []))
     mode = "Выполнение" if report["apply"] else "Предпросмотр"
     result = ("Завершено" if report.get("completed") else "Не все операции завершены") if report["apply"] else "Репертуар не изменялся"
@@ -133,7 +138,7 @@ details{margin:12px 0}summary{cursor:pointer;color:var(--link);font-weight:600}.
 <div class="metric"><strong>{len(report.get("warnings", []))}</strong><span>Предупреждений</span></div>
 <div class="metric"><strong>{len(report.get("missing", []))}</strong><span>Без текста</span></div>
 <div class="metric"><strong>{len(groups)}</strong><span>Проблемных мест</span></div></div>
-<div class="summary">{stage_html}<section class="panel"><h2>Запланировано</h2><table>{counts(report.get("planned_counts", {}))}</table></section>
+<div class="summary">{stage_html}{category_html}<section class="panel"><h2>Запланировано</h2><table>{counts(report.get("planned_counts", {}))}</table></section>
 """ + (f'<section class="panel"><h2>Фактически выполнено</h2><table>{counts(report.get("completed_counts", {}))}</table></section>' if report["apply"] else "") + """
 </div><h2>Проблемы для ручного разбора</h2>
 <p class="muted">Для ссылок на папки один раз установите обработчик andrey-folder из Скрипты/Личные/Открытие папок из HTML. Браузер может запросить разрешение на запуск Проводника. Файлы не открываются в браузере. В предпросмотре ссылка ведёт в существующую родительскую папку, если целевая ещё не создана.</p>
