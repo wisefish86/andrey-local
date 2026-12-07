@@ -146,7 +146,7 @@
         "а-Шансон": "- Шансон",
         "а-Рэп": "- Рэп"
       },
-      "thematic_audience": "а-Ситуац",
+      "thematic_audience": "а-Темат",
       "thematic_folder": "- Тематические",
       "situation_folders": {
         "с-Любовь": "- Любовь",
@@ -486,12 +486,15 @@
           "Рэп"
         ],
         [
-          "а-Ситуац",
+          "а-Темат",
           "Тематическая"
         ]
       ],
       "attention_required": true,
-      "attention_mode": "placeholder"
+      "attention_mode": "placeholder",
+      "aliases": {
+        "а-Ситуац": "а-Темат"
+      }
     },
     {
       "id": "recognition",

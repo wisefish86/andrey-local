@@ -113,6 +113,8 @@ def field_value(tags, field: dict[str, Any]):
             selected = [x for x in values if x.casefold().startswith(prefix.casefold())]
         else:
             selected = [x for x in values if x.startswith(prefix)]
+        aliases = field.get("aliases", {})
+        selected = list(dict.fromkeys(aliases.get(x, x) for x in selected))
         return selected if control == "multi_select" else (selected[0] if selected else "")
 
     if kind in {"text", "txxx", "url", "wxxx", "rating", "lyrics", "comment"}:

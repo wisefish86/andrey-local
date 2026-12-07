@@ -91,6 +91,7 @@ def read_track(path: Path) -> Track:
             values = read_text(id3, frame)
             return values[0] if values else ""
         groups = [tag for value in read_text(id3, "TIT1") for tag in split_multi(value)]
+        groups = list(dict.fromkeys("а-Темат" if tag == "а-Ситуац" else tag for tag in groups))
         tags = tuple(groups)
         def with_prefix(prefix: str) -> str:
             return next((tag for tag in groups if tag.startswith(prefix)), "")

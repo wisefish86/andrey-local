@@ -1658,6 +1658,7 @@ class MainWindow(QMainWindow):
             value = clean(raw)
             if not value:
                 continue
+            value = field.get("aliases", {}).get(value, value)
             if value in allowed:
                 result.append(value)
                 continue
