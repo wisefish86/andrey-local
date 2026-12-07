@@ -2743,7 +2743,9 @@ class MainWindow(QMainWindow):
             source = original_path.with_suffix(ext)
             if source.is_file() and source.parent != folder:
                 copy_checked(source, working_path.with_suffix(ext))
-        imported = []
+        # Complete the file relocation before lyric maintenance. Otherwise
+        # the same plus in the song root and in + can be scanned twice.
+        imports = []
         def relocated(path):
             path = Path(path)
             if not path.exists() and self._is_under(path, original_path.parent):
@@ -2754,17 +2756,35 @@ class MainWindow(QMainWindow):
             if not plus.is_file() or plus.name.startswith("@") or "֎" in plus.name:
                 raise ValueError("Недоступная плюсовка: " + str(plus))
             target = plusdir / plus.name
-            copy_checked(plus, target)
-            if plus.resolve() != target.resolve():
-                imported.append((plus, hashlib.sha256(plus.read_bytes()).digest()))
+            imports.append((plus, target))
             if selected_text:
                 text = relocated(selected_text)
                 if not text.is_file() or text.name.startswith("@"):
                     raise ValueError("Недоступный текст: " + str(text))
-                dest = target.with_suffix(text.suffix.lower())
-                copy_checked(text, dest)
-                if text.resolve() != dest.resolve():
-                    imported.append((text, hashlib.sha256(text.read_bytes()).digest()))
+                imports.append((text, target.with_suffix(text.suffix.lower())))
+        # Validate all copies before deleting any source. A conflicting
+        # destination must never overwrite an existing file.
+        pending_removal = {}
+        for source, target in imports:
+            if source.is_symlink() or target.is_symlink() or getattr(source, "is_junction", lambda: False)() or getattr(target, "is_junction", lambda: False)():
+                raise ValueError("Ссылки не перемещаются: " + str(source))
+            if source.resolve() == target.resolve():
+                continue
+            digest = hashlib.sha256(source.read_bytes()).digest()
+            copy_checked(source, target)
+            if hashlib.sha256(target.read_bytes()).digest() != digest:
+                raise RuntimeError("Копия не совпала: " + str(target))
+            pending_removal.setdefault(source, []).append((target, digest))
+        for source, targets in pending_removal.items():
+            if not source.is_file() or any(
+                hashlib.sha256(source.read_bytes()).digest() != digest
+                or not target.is_file()
+                or hashlib.sha256(target.read_bytes()).digest() != digest
+                for target, digest in targets
+            ):
+                raise RuntimeError("Файл изменился при переносе: " + str(source))
+        for source in pending_removal:
+            source.unlink()
         with tempfile.TemporaryDirectory() as td:
             result = Path(td) / "result.json"
             command = [sys.executable, str(maintenance), "--apply", "--song-folder", str(folder), "--result-file", str(result)]
@@ -2777,11 +2797,6 @@ class MainWindow(QMainWindow):
             if proc.returncode or data.get("issues"):
                 raise RuntimeError("Обслуживание завершилось с ошибками. Отчёт: " + data["html_report"])
             warnings = data.get("warnings", [])
-            # Do not remove any originals if maintenance still needs manual review.
-            if not warnings:
-                for source, digest in imported:
-                    if source.is_file() and hashlib.sha256(source.read_bytes()).digest() == digest:
-                        source.unlink()
             return "\nПесня обслужена. Предупреждений: " + str(len(warnings)) + (
                 "\nОтчёт: " + data["html_report"] if warnings else "")
 
