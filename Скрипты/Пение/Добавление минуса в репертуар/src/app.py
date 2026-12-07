@@ -3264,10 +3264,14 @@ class MainWindow(QMainWindow):
         txt = [p for p in exact if p.suffix.lower() == ".txt"]
         audio = [p for p in path.parent.iterdir() if p.is_file() and p.suffix.lower() == ".mp3" and not p.name.startswith("@") and "֎" not in p.name]
         text = txt[0] if len(txt) == 1 else exact[0] if len(exact) == 1 else candidates[0] if len(candidates) == 1 and len(audio) == 1 else None
-        if not text and candidates:
+        if not text:
             selected, _ = QFileDialog.getOpenFileName(self, "Выбери текст для " + path.name, str(path.parent), "Тексты (*.txt *.lrc)")
-            if selected and not Path(selected).name.startswith("@"):
-                text = Path(selected)
+            if not selected:
+                return
+            text = Path(selected)
+            if text.name.startswith("@"):
+                QMessageBox.warning(self, "Учебный материал", "Файл @ нельзя использовать как рабочую лирику.")
+                return
         self._selected_pluses[path] = text
         self.plus_choice.addItem(path.name, str(path))
         self.plus_drop.label.setText(f"Выбрано плюсовок: {len(self._selected_pluses)} · выбери текст")
