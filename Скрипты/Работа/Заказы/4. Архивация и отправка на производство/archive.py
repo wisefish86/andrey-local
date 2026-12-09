@@ -387,34 +387,30 @@ else:
 
         if approved_today:
             logger.info("Сегодня уже отправляли макет на согласование — повторное приветствие убираем.")
-            body_parts = [
-                "Ваш макет подготовлен и отправлен в производство.",
-                "",
-            ]
         else:
             logger.info(f"Приветствие: {greeting}; пожелание: {wish or '(нет)'}")
-            body_parts = [
-                greeting,
-                "",
-                "Ваш макет подготовлен и отправлен в производство.",
-                "",
-            ]
-        if wish:
-            body_parts.append(wish)
-            body_parts.append("")
-        body_parts.append("🕒 Актуальные сроки готовности заказа можете уточнить у менеджера.")
-        body = "\n".join(body_parts)
-
-        customer_subject = f"Макет отправлен в печать, {folder.name}"
-        customer_mailto = create_mailto_link(to_emails, customer_subject, body)
-
-        logger.info(f"Получатели (заказчик): {', '.join(to_emails)}")
-        logger.debug(f"Customer mailto: {customer_mailto}")
         try:
-            webbrowser.open(customer_mailto)
-            logger.info("Mail client (customer) opened successfully.")
-        except Exception as e:
-            logger.error(f"Failed to open mail client (customer): {e}")
+            template = (script_dir / "Шаблон сообщения.txt").read_text(encoding="utf-8-sig")
+            body = template.replace("{greeting}", "" if approved_today else greeting + "\n\n")
+            body = body.replace("{wish}", wish + "\n\n" if wish else "").strip()
+            if not body:
+                raise ValueError("Шаблон сообщения пуст")
+        except (OSError, ValueError) as e:
+            logger.error(f"Ошибка шаблона письма заказчику: {e}")
+            message(f"Письмо заказчику не создано: {e}", error=True)
+            body = None
+
+        if body is not None:
+            customer_subject = f"Макет отправлен в печать, {folder.name}"
+            customer_mailto = create_mailto_link(to_emails, customer_subject, body)
+
+            logger.info(f"Получатели (заказчик): {', '.join(to_emails)}")
+            logger.debug(f"Customer mailto: {customer_mailto}")
+            try:
+                webbrowser.open(customer_mailto)
+                logger.info("Mail client (customer) opened successfully.")
+            except Exception as e:
+                logger.error(f"Failed to open mail client (customer): {e}")
 
 # --- Если был создан файл ошибок, открываем его ---
 if error_file_path and error_file_path.exists():
