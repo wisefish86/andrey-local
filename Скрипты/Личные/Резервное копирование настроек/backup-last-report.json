@@ -1,9 +1,9 @@
 ﻿{
-    "Started":  "2026-12-09T21:00:05.2278822+03:00",
-    "Finished":  "2026-12-09T21:00:22.1065586+03:00",
+    "Started":  "2026-12-10T21:02:38.1944452+03:00",
+    "Finished":  "2026-12-10T21:02:42.7943884+03:00",
     "Destination":  "D:\\YandexDisk\\Архив\\Backup\\Программы",
-    "Copied":  4,
-    "Unchanged":  30,
+    "Copied":  1,
+    "Unchanged":  33,
     "Deferred":  0,
     "Failed":  0,
     "Files":  [
@@ -40,7 +40,7 @@
                   {
                       "Name":  "Adobe Photoshop",
                       "File":  "Photoshop\\Adobe Photoshop 2025\\Adobe Photoshop 2025 Settings\\Adobe Photoshop 2025 Prefs.psp",
-                      "Status":  "Copied",
+                      "Status":  "Unchanged",
                       "Error":  ""
                   },
                   {
@@ -88,7 +88,7 @@
                   {
                       "Name":  "Adobe Photoshop",
                       "File":  "Photoshop\\Adobe Photoshop 2025\\Adobe Photoshop 2025 Settings\\MachinePrefs.psp",
-                      "Status":  "Copied",
+                      "Status":  "Unchanged",
                       "Error":  ""
                   },
                   {
@@ -130,7 +130,7 @@
                   {
                       "Name":  "Adobe Photoshop",
                       "File":  "Photoshop\\Adobe Photoshop 2025\\Adobe Photoshop 2025 Settings\\QuitEndFlag.psp",
-                      "Status":  "Copied",
+                      "Status":  "Unchanged",
                       "Error":  ""
                   },
                   {
