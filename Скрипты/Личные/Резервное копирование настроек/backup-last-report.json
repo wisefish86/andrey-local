@@ -1,16 +1,16 @@
 ﻿{
-    "Started":  "2026-12-12T21:00:02.6126451+03:00",
-    "Finished":  "2026-12-12T21:00:04.8429670+03:00",
+    "Started":  "2026-12-14T09:27:04.4592280+03:00",
+    "Finished":  "2026-12-14T09:27:10.5949562+03:00",
     "Destination":  "D:\\YandexDisk\\Архив\\Backup\\Программы",
-    "Copied":  0,
-    "Unchanged":  34,
+    "Copied":  1,
+    "Unchanged":  33,
     "Deferred":  0,
     "Failed":  0,
     "Files":  [
                   {
                       "Name":  "Flow Launcher",
                       "File":  "Flow Launcher\\Favorites.conf",
-                      "Status":  "Unchanged",
+                      "Status":  "Copied",
                       "Error":  ""
                   },
                   {
