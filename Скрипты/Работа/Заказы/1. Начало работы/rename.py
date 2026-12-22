@@ -21,7 +21,7 @@ LOG_FILENAME = "rename.log"       # файл лога (в папке скрип�
 FILES_FOLDER_NAME = "файлы"
 TXT_MANAGER = "Наталия Миронова"
 TXT_SOURCE_FILENAME = "заказ от Мироновой.txt"
-SCRIPT_VERSION = "2026-07-24-manager-fixed-v14"
+SCRIPT_VERSION = "2026-12-22-lossless-v15"
 
 ORDERS_DIR = pathlib.Path(r"D:\YandexDisk\Проекты\Работа в Компас\Заказы")
 TEMPLATE_FOLDER = ORDERS_DIR / "● [копировать] Заказ 00000 (ЗАКАЗЧИК) - МЕНЕДЖЕР"
@@ -361,77 +361,37 @@ def unique_emails(text):
 
 
 def parse_txt_items(text):
-    """
-    Извлекает позиции после «Состав заказа».
-    Количество может стоять перед многострочным комментарием.
-    """
-    section_match = re.search(
-        r'(?im)^\s*состав\s+заказа\s*:?\s*$',
-        text
-    )
-    if not section_match:
+    """Keep every nonempty source line; ambiguous lines become separate items."""
+    section = re.search(r'(?im)^[ \t]*состав[ \t]+заказа[ \t]*:?[ \t]*\r?$', text)
+    if not section:
         return []
-
-    section = text[section_match.end():]
-    raw_items = []
-    current_num = None
-    current_lines = []
-
-    def flush_current():
-        if current_num is not None and current_lines:
-            raw_item = "\n".join(current_lines).strip()
-            if raw_item:
-                raw_items.append((current_num, raw_item))
-
-    for raw_line in section.splitlines():
-        line = clean_text(raw_line)
-        item_match = re.match(r'^\s*(\d+)\s*[.)]\s*(.*)$', line)
-
-        if item_match:
-            flush_current()
-            current_num = item_match.group(1)
-            current_lines = [item_match.group(2)]
-        elif current_num is not None and line:
-            current_lines.append(line)
-
-    flush_current()
-
     items = []
-    for item_num, raw_item in raw_items:
-        qty_match = re.match(
-            r'(?s)^(.*?)\s*-\s*(\d+(?:[.,]\d+)?)\s*шт\.?\s*(.*)$',
-            raw_item,
-            flags=re.IGNORECASE
-        )
-
-        if not qty_match:
-            logger.warning(
-                f"Не удалось распознать количество в позиции {item_num}: {raw_item}"
-            )
+    used = set()
+    lines = text[section.end():].splitlines()
+    for raw in lines:
+        if not raw.strip():
             continue
-
-        name = clean_text(qty_match.group(1))
-        quantity = clean_text(qty_match.group(2))
-        comment_lines = [
-            clean_text(part)
-            for part in qty_match.group(3).splitlines()
-            if clean_text(part)
-        ]
-        comment = "\n".join(comment_lines).strip()
-
-        item = {
-            "number": item_num,
-            "name": name,
-            "quantity": quantity,
-            "unit": "шт.",
-            "comment": comment,
-        }
-        items.append(item)
-        logger.debug(f"Добавлена TXT-позиция: {item}")
-
-    logger.info(f"Собрано TXT-позиций: {len(items)}")
+        m = re.match(r'^\s*(\d+)\s*[.)]\s*(.*)$', raw)
+        number, body = (m.group(1), m.group(2)) if m else ('', raw.strip())
+        # Only split an unambiguous quantity and known unit. Otherwise keep
+        # the complete original text in the name, including unknown units.
+        q = re.fullmatch(r'(.*?)\s+[-–—]\s*(\d+(?:[.,]\d+)?)\s*(пог\.?\s*м\.?|шт\.?|м²|м2|м\.?|кг\.?|компл\.?)(?=\s|$|\()(.*)', body, re.I)
+        if q and m and number not in used and q.group(1).strip():
+            name, quantity, unit, comment = (v.strip() for v in q.groups())
+            if unit.lower().rstrip('.') == 'шт':
+                unit = 'шт.'
+        else:
+            name, quantity, unit, comment = raw.strip(), '', '', ''
+            logger.warning('Требуется ручная проверка: %s', raw)
+        if not number or number in used:
+            number = str(len(items) + 1)
+            while number in used:
+                number = str(int(number) + 1)
+        used.add(number)
+        items.append(dict(number=number, name=name, quantity=quantity, unit=unit, comment=comment, source_text=raw))
+    if len(items) != sum(bool(line.strip()) for line in lines):
+        raise ValueError('Нарушена полнота разбора TXT')
     return items
-
 
 
 def parse_order_txt(text):
@@ -509,11 +469,10 @@ def extract_items_fixed(worksheet):
     items = []
     for row in range(ITEMS_START_ROW, worksheet.max_row + 1):
         name_cell = worksheet[f'{ITEM_NAME_COL}{row}'].value
-        if name_cell is None:
-            break
-        name = clean_text(name_cell)
-        if name == '':
-            break
+        if name_cell is None or not clean_text(name_cell):
+            if not any(clean_text(worksheet[f'{col}{row}'].value) for col in (ITEM_NUM_COL, ITEM_QTY_COL, ITEM_COMMENT_COL, ITEM_FILES_COL)):
+                continue
+        name = clean_text(name_cell) or '[Проверить: отсутствует наименование]'
 
         num_cell = worksheet[f'{ITEM_NUM_COL}{row}'].value
         item_num = clean_text(num_cell)
@@ -695,8 +654,10 @@ def write_items_json(work_folder, order_number, order_date, client, manager, ite
                 f"JSON saved to: {ITEMS_JSON_FILENAME} "
                 f"(найдено {len(items)} позиций)"
             )
+            if json.loads(json_file_path.read_text(encoding='utf-8')) != payload:
+                raise ValueError("JSON verification failed")
         except Exception as e:
-            logger.error(f"Error writing JSON file: {e}")
+            fail(f"Error writing JSON file: {e}")
     else:
         if json_file_path.exists():
             try:
