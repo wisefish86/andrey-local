@@ -1,10 +1,10 @@
 ﻿{
-    "Started":  "2026-12-23T22:48:49.4353648+03:00",
-    "Finished":  "2026-12-23T22:48:52.2989089+03:00",
+    "Started":  "2026-12-25T21:00:02.9622895+03:00",
+    "Finished":  "2026-12-25T21:00:04.9544278+03:00",
     "Destination":  "D:\\YandexDisk\\Архив\\Backup\\Программы",
     "Copied":  0,
-    "Unchanged":  33,
-    "Deferred":  1,
+    "Unchanged":  34,
+    "Deferred":  0,
     "Failed":  0,
     "Files":  [
                   {
@@ -27,9 +27,9 @@
                   },
                   {
                       "Name":  "CorelDRAW GMS",
-                      "File":  "*.gms",
-                      "Status":  "Deferred",
-                      "Error":  "Application is running; wait until it closes."
+                      "File":  "CorelDRAW\\CorelDRAW Graphics Suite 2026\\Draw\\GlobalMacros.gms",
+                      "Status":  "Unchanged",
+                      "Error":  ""
                   },
                   {
                       "Name":  "Adobe Photoshop",
